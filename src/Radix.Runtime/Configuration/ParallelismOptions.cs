@@ -15,12 +15,6 @@ public sealed record ParallelismOptions
     /// <summary>Number of signing workers.</summary>
     public int SignWorkers { get; init; } = 2;
 
-    /// <summary>Number of workers used to partition field and batch data.</summary>
-    public int DataWorkers { get; init; } = 2;
-
-    /// <summary>Number of dedicated storage workers.</summary>
-    public int StorageWorkers { get; init; } = 2;
-
     /// <summary>Capacity of each bounded stage queue.</summary>
     public int QueueCapacity { get; init; } = 32;
 
@@ -34,8 +28,6 @@ public sealed record ParallelismOptions
             FillWorkers <= 0 ||
             CompileWorkers <= 0 ||
             SignWorkers <= 0 ||
-            DataWorkers <= 0 ||
-            StorageWorkers <= 0 ||
             QueueCapacity <= 0 ||
             MaxConcurrentCompilations <= 0)
         {

@@ -34,3 +34,5 @@ dotnet run --project tests/Radix.Fuzzing -- 200000 99
 - PAdES profiles above B-B require the caller to supply a timestamp client, and B-LT or B-LTA also require a revocation source. Those clients are not stored and must be supplied again after a restart.
 - Windows and macOS are covered by CI configuration. This validation run was performed on Linux.
 - Compilation diagnostics are mapped back to template lines. Repeated fills reuse cached PDFs when the compilation inputs are unchanged. Jobs waiting for signing material return `AwaitingSigner` and resume after the named credentials are registered.
+- Unused configuration settings were removed. The test suite now covers public missing-value failures, optional fields, invalid configuration, archive and encoding limits, acknowledgment, and property checks for escaping and delimiter scanning.
+- Two broadened fuzzing runs of 200,000 iterations each completed with no unexpected exceptions. Each run also compiled a field value containing TeX special characters and confirmed that the PDF text remained literal.

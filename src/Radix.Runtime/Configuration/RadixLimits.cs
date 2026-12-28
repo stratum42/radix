@@ -45,9 +45,6 @@ public sealed record RadixLimits
     /// <summary>Maximum durable storage size in bytes.</summary>
     public long MaxStorageBytes { get; init; } = 1024L * 1024 * 1024;
 
-    /// <summary>Maximum bytes held in active memory buffers.</summary>
-    public long MaxMemoryBytes { get; init; } = 256L * 1024 * 1024;
-
     /// <summary>Validates the configured limits.</summary>
     public void Validate()
     {
@@ -64,8 +61,7 @@ public sealed record RadixLimits
             MaxIterations <= 0 ||
             MaxPdfBytes <= 0 ||
             MaxLogBytes <= 0 ||
-            MaxStorageBytes <= 0 ||
-            MaxMemoryBytes <= 0)
+            MaxStorageBytes <= 0)
         {
             throw new RadixFailureException(RadixErrorCode.Configuration, "Every resource limit must be positive.");
         }
