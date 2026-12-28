@@ -235,10 +235,7 @@ module Expand =
                         render whenFalse scopes
 
         render template.Nodes []
-        if output.Length > 0 && atLineStart then
-            // A trailing newline does not start an additional generated line.
-            ()
-        elif output.Length > 0 && lineMap.Count = 0 then
+        if output.Length > 0 && lineMap.Count = 0 then
             lineMap.Add 1
 
         { Source = utf8.GetBytes(output.ToString())

@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Radix.Signing;
@@ -12,11 +11,11 @@ public sealed class GapTests
     [Fact]
     public async Task CompilationErrorMapsToTemplateLine()
     {
-        var directory = NewDirectory();
+        var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
             await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            using var certificate = CreateCertificate();
+            using var certificate = TestSupport.CreateCertificate();
             var template = RadixTemplate.FromText("""
                 \documentclass{article}
                 \usepackage{fontspec}
@@ -40,7 +39,7 @@ public sealed class GapTests
         }
         finally
         {
-            Delete(directory);
+            TestSupport.Delete(directory);
         }
     }
 
@@ -61,11 +60,11 @@ public sealed class GapTests
     [Fact]
     public async Task RepeatedFillReusesCachedPdf()
     {
-        var directory = NewDirectory();
+        var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
             await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            using var certificate = CreateCertificate();
+            using var certificate = TestSupport.CreateCertificate();
             var request = Request(certificate, "Cached");
             var first = await processor.ProduceAsync(request);
             var second = await processor.ProduceAsync(request);
@@ -75,18 +74,18 @@ public sealed class GapTests
         }
         finally
         {
-            Delete(directory);
+            TestSupport.Delete(directory);
         }
     }
 
     [Fact]
     public async Task ChangedAssetMissesPdfCache()
     {
-        var directory = NewDirectory();
+        var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
             await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            using var certificate = CreateCertificate();
+            using var certificate = TestSupport.CreateCertificate();
             var first = await processor.ProduceAsync(ArchiveRequest(certificate, "one"));
             var second = await processor.ProduceAsync(ArchiveRequest(certificate, "two"));
             Assert.True(first.IsSuccess, first.Error?.Message);
@@ -95,23 +94,23 @@ public sealed class GapTests
         }
         finally
         {
-            Delete(directory);
+            TestSupport.Delete(directory);
         }
     }
 
     [Fact]
     public async Task WaitReturnsWhenSignerIsMissing()
     {
-        var directory = NewDirectory();
+        var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
             string jobId;
             await using (var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory }))
             {
-                using var certificate = CreateCertificate();
+                using var certificate = TestSupport.CreateCertificate();
                 var submitted = await processor.SubmitAsync(new DocumentRequest
                 {
-                    Template = Template(),
+                    Template = TestSupport.Template(),
                     Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Waiting") },
                     Signing = new SigningOptions { SignerName = "main", Certificate = certificate }
                 });
@@ -123,21 +122,21 @@ public sealed class GapTests
             }
 
             await using var recovered = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            using var recoveredCertificate = CreateCertificate();
+            using var recoveredCertificate = TestSupport.CreateCertificate();
             recovered.RegisterSigner("main", new TestSigner(recoveredCertificate));
             var completed = await recovered.WaitAsync(jobId);
             Assert.True(completed.IsSuccess, completed.Error?.Message);
         }
         finally
         {
-            Delete(directory);
+            TestSupport.Delete(directory);
         }
     }
 
     [Fact]
     public void BaselineTRequiresTimestampClient()
     {
-        using var certificate = CreateCertificate();
+        using var certificate = TestSupport.CreateCertificate();
         var error = Assert.Throws<RadixFailureException>(() => DocumentSigner.Sign(
             "%PDF-1.4\n"u8.ToArray(),
             new SigningOptions { Profile = PadesProfile.BaselineT, Certificate = certificate },
@@ -147,7 +146,7 @@ public sealed class GapTests
 
     private static DocumentRequest Request(X509Certificate2 certificate, string title) => new()
     {
-        Template = Template(),
+        Template = TestSupport.Template(),
         Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText(title) },
         Signing = new SigningOptions { Certificate = certificate }
     };
@@ -182,44 +181,5 @@ public sealed class GapTests
         var entry = zip.CreateEntry(name);
         using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
         writer.Write(text);
-    }
-
-    private static RadixTemplate Template() => RadixTemplate.FromText("""
-        \documentclass{article}
-        \usepackage{fontspec}
-        \setmainfont{DejaVu Serif}
-        \begin{document}
-        \radix{title}
-        \end{document}
-        """);
-
-    private static X509Certificate2 CreateCertificate()
-    {
-        using var rsa = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Radix Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
-
-    private static string NewDirectory() => Path.Combine(Path.GetTempPath(), "radix-gap-" + Guid.NewGuid().ToString("N"));
-
-    private static void Delete(string directory)
-    {
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    private sealed class TestSigner(X509Certificate2 certificate) : IRadixSigner
-    {
-        public X509Certificate2 Certificate { get; } = certificate;
-
-        public IReadOnlyList<X509Certificate2> CertificateChain { get; } = [];
-
-        public byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm)
-        {
-            using var key = Certificate.GetRSAPrivateKey()!;
-            return key.SignHash(hash, hashAlgorithm, RSASignaturePadding.Pkcs1);
-        }
     }
 }

@@ -46,4 +46,6 @@ var result = await processor.ProduceAsync(new DocumentRequest
 
 `RadixProcessor` keeps accepted jobs, intermediate artifacts, and unacknowledged results in durable storage. Call `AcknowledgeAsync` after the caller has stored the signed PDF.
 
+Named signers, timestamp clients, and revocation sources are registered with `RegisterSigner`, `RegisterTimestampClient`, and `RegisterRevocationSource`. Those objects stay in memory. A job that needs them waits in `AwaitingSigner` until they are registered again.
+
 See [docs/templates.md](docs/templates.md) for placeholder syntax and [docs/architecture.md](docs/architecture.md) for the processing pipeline.

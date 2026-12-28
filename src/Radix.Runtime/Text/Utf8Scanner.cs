@@ -15,6 +15,7 @@ internal static class Utf8Scanner
     /// <summary>Finds the next byte that requires special handling.</summary>
     internal static int IndexOfDelimiter(ReadOnlySpan<byte> source)
     {
+        // Use the widest vector the processor supports, then scan any remaining bytes.
         if (Vector512.IsHardwareAccelerated && source.Length >= Vector512<byte>.Count)
         {
             return IndexOfDelimiterVector512(source);

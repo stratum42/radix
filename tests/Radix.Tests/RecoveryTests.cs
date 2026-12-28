@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Radix.Tests;
@@ -8,10 +7,10 @@ public sealed class RecoveryTests
     [Fact]
     public async Task CompletedJobSurvivesRestart()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "radix-recover-" + Guid.NewGuid().ToString("N"));
+        var directory = TestSupport.NewDirectory("radix-recover-");
         try
         {
-            using var certificate = CreateCertificate();
+            using var certificate = TestSupport.CreateCertificate();
             string jobId;
             await using (var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory }))
             {
@@ -34,24 +33,21 @@ public sealed class RecoveryTests
         }
         finally
         {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
+            TestSupport.Delete(directory);
         }
     }
 
     [Fact]
     public async Task ConcurrentJobsCompleteIndependently()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "radix-batch-" + Guid.NewGuid().ToString("N"));
+        var directory = TestSupport.NewDirectory("radix-batch-");
         try
         {
             await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            using var certificate = CreateCertificate();
+            using var certificate = TestSupport.CreateCertificate();
             var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(index => processor.ProduceAsync(new DocumentRequest
             {
-                Template = Template(),
+                Template = TestSupport.Template(),
                 Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Batch " + index) },
                 Signing = new SigningOptions { Certificate = certificate }
             })));
@@ -61,46 +57,14 @@ public sealed class RecoveryTests
         }
         finally
         {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
+            TestSupport.Delete(directory);
         }
     }
 
     private static DocumentRequest Request(X509Certificate2 certificate, string signerName) => new()
     {
-        Template = Template(),
+        Template = TestSupport.Template(),
         Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Recovered") },
         Signing = new SigningOptions { SignerName = signerName, Certificate = certificate }
     };
-
-    private static RadixTemplate Template() => RadixTemplate.FromText("""
-        \documentclass{article}
-        \usepackage{fontspec}
-        \setmainfont{DejaVu Serif}
-        \begin{document}
-        \radix{title}
-        \end{document}
-        """);
-
-    private static X509Certificate2 CreateCertificate()
-    {
-        using var rsa = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Radix Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
-    }
-
-    private sealed class TestSigner(X509Certificate2 certificate) : IRadixSigner
-    {
-        public X509Certificate2 Certificate { get; } = certificate;
-
-        public IReadOnlyList<X509Certificate2> CertificateChain { get; } = [];
-
-        public byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm)
-        {
-            using var key = Certificate.GetRSAPrivateKey()!;
-            return key.SignHash(hash, hashAlgorithm, RSASignaturePadding.Pkcs1);
-        }
-    }
 }

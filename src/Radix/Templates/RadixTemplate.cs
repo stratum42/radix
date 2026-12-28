@@ -39,6 +39,17 @@ public sealed class RadixTemplate
         }
     }
 
+    /// <summary>Restores a template from stored source and assets.</summary>
+    internal static RadixTemplate Create(byte[] source, IReadOnlyDictionary<string, byte[]> assets, string rootName)
+    {
+        if (Utf8Scanner.IndexOfInvalidUtf8(source) >= 0)
+        {
+            throw new RadixFailureException(RadixErrorCode.TemplateInput, "The template is not valid UTF-8.");
+        }
+
+        return new RadixTemplate(source, assets, rootName);
+    }
+
     /// <summary>Creates a template from UTF-8 bytes.</summary>
     public static RadixTemplate FromUtf8(ReadOnlySpan<byte> source)
     {

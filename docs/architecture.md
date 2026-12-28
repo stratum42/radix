@@ -25,6 +25,13 @@ A detached signature covers the compiled PDF bytes that were signed. The embedde
 
 Parse errors, missing values, and compilation errors fail the job immediately. Transient storage and process failures are retried a bounded number of times. Temporary compilation directories are deleted after each attempt and again when the processor starts.
 
+## Source layout
+
+- `src/Radix.Runtime` contains UTF-8 scanning, limits, worker scheduling, and durable storage.
+- `src/Radix.Templates` contains template parsing, expansion, language metadata, and the parsed-template codec.
+- `src/Radix` contains the public processor, compilation, and signing.
+- `RadixProcessor` is split by responsibility: public operations, pipeline stages, cache reuse, signing registration, and job storage.
+
 ## Security boundaries
 
 Templates are trusted layout. Field values are untrusted text. Shell escape is disabled, and TeX file access is restricted to the compilation directory. Archive entries are rejected when they escape the working directory or exceed expansion limits.

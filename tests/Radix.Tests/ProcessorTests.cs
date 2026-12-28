@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 namespace Radix.Tests;
 
 public sealed class ProcessorTests
@@ -7,19 +5,12 @@ public sealed class ProcessorTests
     [Fact]
     public async Task ProduceSignAndVerifyDocument()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "radix-proc-" + Guid.NewGuid().ToString("N"));
+        var directory = TestSupport.NewDirectory("radix-proc-");
         try
         {
             await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
-            var template = RadixTemplate.FromText("""
-                \documentclass{article}
-                \usepackage{fontspec}
-                \setmainfont{DejaVu Serif}
-                \begin{document}
-                \radix{title}
-                \end{document}
-                """);
-            using var certificate = CreateCertificate();
+            var template = TestSupport.Template();
+            using var certificate = TestSupport.CreateCertificate();
             var result = await processor.ProduceAsync(new DocumentRequest
             {
                 Template = template,
@@ -42,10 +33,7 @@ public sealed class ProcessorTests
         }
         finally
         {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
+            TestSupport.Delete(directory);
         }
     }
 
@@ -55,12 +43,5 @@ public sealed class ProcessorTests
         var error = Assert.Throws<RadixFailureException>(() => ValueAdapters.FromJson("{"u8, new RadixLimits()));
         Assert.Equal(RadixErrorCode.InvalidValue, error.Error.Code);
         await Task.CompletedTask;
-    }
-
-    private static X509Certificate2 CreateCertificate()
-    {
-        using var rsa = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Radix Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
     }
 }
