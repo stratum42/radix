@@ -23,6 +23,39 @@ public sealed class RuntimeTests
     public void InvalidUtf8IsDetected()
     {
         Assert.True(Utf8Scanner.IndexOfInvalidUtf8([0xC3, 0x28]) >= 0);
+        Assert.True(Utf8Scanner.IndexOfInvalidUtf8([0xC0, 0x80]) >= 0);
+        Assert.Equal(0, Utf8Scanner.IndexOfInvalidUtf8([0x80]));
+    }
+
+    [Theory]
+    [InlineData("plain text", -1)]
+    [InlineData("tab\there", -1)]
+    [InlineData("line\nbreak", -1)]
+    [InlineData("bell\u0007here", 4)]
+    [InlineData("del\u007fhere", 3)]
+    public void ControlScanFindsRejectedBytes(string text, int expected)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        Assert.Equal(expected, Utf8Scanner.IndexOfControl(bytes));
+        var scalar = -1;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var value = bytes[i];
+            if ((value < 0x20 && value != 0x09 && value != 0x0A && value != 0x0D) || value == 0x7F)
+            {
+                scalar = i;
+                break;
+            }
+        }
+
+        Assert.Equal(scalar, Utf8Scanner.IndexOfControl(bytes));
+    }
+
+    [Fact]
+    public void ControlScanMatchesScalarSearchOnLongInput()
+    {
+        var bytes = Encoding.UTF8.GetBytes(new string('a', 200) + "\u0001" + new string('b', 40));
+        Assert.Equal(200, Utf8Scanner.IndexOfControl(bytes));
     }
 
     [Fact]

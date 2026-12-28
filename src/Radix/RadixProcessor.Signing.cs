@@ -19,7 +19,7 @@ public sealed partial class RadixProcessor
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(signer);
         _signers[name] = signer;
-        ResumeWaitingJobs();
+        ResumeWaitingJobsAsync().GetAwaiter().GetResult();
     }
 
     /// <summary>Registers a named timestamp client for recovered and submitted jobs.</summary>
@@ -30,7 +30,7 @@ public sealed partial class RadixProcessor
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(client);
         _timestampClients[name] = client;
-        ResumeWaitingJobs();
+        ResumeWaitingJobsAsync().GetAwaiter().GetResult();
     }
 
     /// <summary>Registers a named revocation source for recovered and submitted jobs.</summary>
@@ -41,7 +41,7 @@ public sealed partial class RadixProcessor
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(source);
         _revocationSources[name] = source;
-        ResumeWaitingJobs();
+        ResumeWaitingJobsAsync().GetAwaiter().GetResult();
     }
 
     private void BindSigningMaterial(JobRecord record, SigningOptions options, IRadixSigner? signer)
@@ -68,7 +68,7 @@ public sealed partial class RadixProcessor
         }
     }
 
-    private void ResumeWaitingJobs()
+    private async Task ResumeWaitingJobsAsync()
     {
         foreach (var jobId in _store.ScanKeys("job/"))
         {
@@ -77,8 +77,8 @@ public sealed partial class RadixProcessor
             {
                 // Signing material is held in memory, so a waiting job resumes only after it is registered again.
                 record.State = JobState.Compiled;
-                WriteJob(record);
-                _ = _signPool.EnqueueAsync(record.JobId, _lifetime.Token);
+                await WriteJobAsync(record, CancellationToken.None).ConfigureAwait(false);
+                await _signPool.EnqueueAsync(record.JobId, _lifetime.Token).ConfigureAwait(false);
             }
         }
     }

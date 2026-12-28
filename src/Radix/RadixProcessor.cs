@@ -17,6 +17,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     private readonly StagePool<string> _fillPool;
     private readonly StagePool<string> _compilePool;
     private readonly StagePool<string> _signPool;
+    private readonly StagePool<string>?[] _stagePools;
     private readonly CancellationTokenSource _lifetime = new();
     private int _disposed;
     private int _pdfCacheHits;
@@ -41,6 +42,22 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         _fillPool = new StagePool<string>("radix-fill", options.Parallelism.FillWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Parsed, FillJobAsync, token));
         _compilePool = new StagePool<string>("radix-compile", options.Parallelism.CompileWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Filled, CompileJobAsync, token));
         _signPool = new StagePool<string>("radix-sign", options.Parallelism.SignWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Compiled, SignJobAsync, token));
+        _stagePools =
+        [
+            _parsePool,
+            _fillPool,
+            _compilePool,
+            _signPool,
+            null,
+            null,
+            null
+        ];
+    }
+
+    private StagePool<string>? StagePoolFor(JobState state)
+    {
+        var index = (int)state;
+        return (uint)index < (uint)_stagePools.Length ? _stagePools[index] : null;
     }
 
     /// <summary>Opens a processor and recovers unfinished jobs.</summary>
@@ -176,8 +193,8 @@ public sealed partial class RadixProcessor : IAsyncDisposable
                 return RadixResult<DocumentResult>.Failure(RadixErrorCode.InvalidJobState, "The job has no signed result.");
             }
 
-            var pdf = _store.GetBlob(record.SignedBlob);
-            var detached = record.DetachedBlob is null ? null : _store.GetBlob(record.DetachedBlob);
+            var pdf = await _store.GetBlobAsync(record.SignedBlob, cancellationToken).ConfigureAwait(false);
+            var detached = record.DetachedBlob is null ? null : await _store.GetBlobAsync(record.DetachedBlob, cancellationToken).ConfigureAwait(false);
             return RadixResult<DocumentResult>.Success(new DocumentResult(jobId, pdf, detached));
         }
         catch (Exception exception)

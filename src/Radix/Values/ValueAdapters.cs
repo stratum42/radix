@@ -61,17 +61,31 @@ public static class ValueAdapters
         return values;
     }
 
-    private static RadixValue Convert(JsonElement element) => element.ValueKind switch
+    private static readonly Func<JsonElement, RadixValue>?[] JsonConverters = CreateJsonConverters();
+
+    private static Func<JsonElement, RadixValue>?[] CreateJsonConverters()
     {
-        JsonValueKind.Null => RadixValue.Null,
-        JsonValueKind.String => RadixValue.FromText(element.GetString() ?? string.Empty),
-        JsonValueKind.Number => RadixValue.FromNumber(element.GetDecimal()),
-        JsonValueKind.True => RadixValue.FromBoolean(true),
-        JsonValueKind.False => RadixValue.FromBoolean(false),
-        JsonValueKind.Array => RadixValue.FromList(element.EnumerateArray().Select(Convert)),
-        JsonValueKind.Object => ConvertObject(element),
-        _ => throw new RadixFailureException(RadixErrorCode.InvalidValue, "A JSON value has an unsupported kind.")
-    };
+        var converters = new Func<JsonElement, RadixValue>?[(int)JsonValueKind.Null + 1];
+        converters[(int)JsonValueKind.Null] = static _ => RadixValue.Null;
+        converters[(int)JsonValueKind.String] = static element => RadixValue.FromText(element.GetString() ?? string.Empty);
+        converters[(int)JsonValueKind.Number] = static element => RadixValue.FromNumber(element.GetDecimal());
+        converters[(int)JsonValueKind.True] = static _ => RadixValue.FromBoolean(true);
+        converters[(int)JsonValueKind.False] = static _ => RadixValue.FromBoolean(false);
+        converters[(int)JsonValueKind.Array] = static element => RadixValue.FromList(element.EnumerateArray().Select(Convert));
+        converters[(int)JsonValueKind.Object] = ConvertObject;
+        return converters;
+    }
+
+    private static RadixValue Convert(JsonElement element)
+    {
+        var kind = (int)element.ValueKind;
+        if ((uint)kind >= (uint)JsonConverters.Length || JsonConverters[kind] is not { } converter)
+        {
+            throw new RadixFailureException(RadixErrorCode.InvalidValue, "A JSON value has an unsupported kind.");
+        }
+
+        return converter(element);
+    }
 
     private static RadixValue ConvertObject(JsonElement element)
     {
@@ -84,16 +98,32 @@ public static class ValueAdapters
         return RadixValue.FromRecord(element.EnumerateObject().Select(property => KeyValuePair.Create(property.Name, Convert(property.Value))));
     }
 
-    private static RadixValue FromClr(object value) => value switch
+    private static readonly Dictionary<Type, Func<object, RadixValue>> ClrConverters = new()
     {
-        string text => RadixValue.FromText(text),
-        byte[] bytes => RadixValue.FromUtf8(bytes),
-        bool boolean => RadixValue.FromBoolean(boolean),
-        byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal =>
-            RadixValue.FromNumber(System.Convert.ToDecimal(value, CultureInfo.InvariantCulture)),
-        DateOnly date => RadixValue.FromDate(date),
-        DateTime dateTime => RadixValue.FromDate(DateOnly.FromDateTime(dateTime)),
-        DateTimeOffset dateTime => RadixValue.FromDate(DateOnly.FromDateTime(dateTime.DateTime)),
-        _ => RadixValue.FromText(System.Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty)
+        [typeof(string)] = static value => RadixValue.FromText((string)value),
+        [typeof(byte[])] = static value => RadixValue.FromUtf8((byte[])value),
+        [typeof(bool)] = static value => RadixValue.FromBoolean((bool)value),
+        [typeof(byte)] = ConvertNumber,
+        [typeof(sbyte)] = ConvertNumber,
+        [typeof(short)] = ConvertNumber,
+        [typeof(ushort)] = ConvertNumber,
+        [typeof(int)] = ConvertNumber,
+        [typeof(uint)] = ConvertNumber,
+        [typeof(long)] = ConvertNumber,
+        [typeof(ulong)] = ConvertNumber,
+        [typeof(float)] = ConvertNumber,
+        [typeof(double)] = ConvertNumber,
+        [typeof(decimal)] = ConvertNumber,
+        [typeof(DateOnly)] = static value => RadixValue.FromDate((DateOnly)value),
+        [typeof(DateTime)] = static value => RadixValue.FromDate(DateOnly.FromDateTime((DateTime)value)),
+        [typeof(DateTimeOffset)] = static value => RadixValue.FromDate(DateOnly.FromDateTime(((DateTimeOffset)value).DateTime))
     };
+
+    private static RadixValue ConvertNumber(object value) =>
+        RadixValue.FromNumber(System.Convert.ToDecimal(value, CultureInfo.InvariantCulture));
+
+    private static RadixValue FromClr(object value) =>
+        ClrConverters.TryGetValue(value.GetType(), out var converter)
+            ? converter(value)
+            : RadixValue.FromText(System.Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty);
 }

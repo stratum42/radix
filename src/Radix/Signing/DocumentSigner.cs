@@ -10,6 +10,14 @@ namespace Radix.Signing;
 /// <summary>Signs and verifies PDF documents.</summary>
 internal static class DocumentSigner
 {
+    private static readonly Dictionary<PadesProfile, (Action<SigningOptions, PdfSignatureOptions> Prepare, Func<byte[], SigningOptions, byte[]> Finish)> ProfileSteps = new()
+    {
+        [PadesProfile.BaselineB] = (static (_, _) => { }, static (signed, _) => signed),
+        [PadesProfile.BaselineT] = (RequireTimestamp, static (signed, _) => signed),
+        [PadesProfile.BaselineLT] = (RequireTimestamp, AddValidationData),
+        [PadesProfile.BaselineLTA] = (RequireTimestamp, MakeArchive)
+    };
+
     internal static SignedDocument Sign(byte[] pdf, SigningOptions options, IRadixSigner signer)
     {
         try
@@ -31,22 +39,11 @@ internal static class DocumentSigner
                     appearance.Y + appearance.Height);
             }
 
-            if (options.Profile is PadesProfile.BaselineT or PadesProfile.BaselineLT or PadesProfile.BaselineLTA)
-            {
-                signatureOptions.TimestampClient = options.TimestampClient
-                    ?? throw new RadixFailureException(RadixErrorCode.Signing, "The requested PAdES profile requires a timestamp client.");
-            }
+            ProfileSteps[options.Profile].Prepare(options, signatureOptions);
 
             var adapter = new ExternalSignerAdapter(signer);
             var signed = PdfSigner.Sign(pdf, adapter, signatureOptions);
-
-            if (options.Profile is PadesProfile.BaselineLT or PadesProfile.BaselineLTA)
-            {
-                var ltv = new LtvOptions { RevocationSource = options.RevocationSource! };
-                signed = options.Profile == PadesProfile.BaselineLTA
-                    ? PdfLtv.MakeLta(signed, options.TimestampClient!, ltv).Pdf
-                    : PdfLtv.AddValidationData(signed, ltv).Pdf;
-            }
+            signed = ProfileSteps[options.Profile].Finish(signed, options);
 
             byte[]? detached = null;
             if (options.Detached)
@@ -282,6 +279,24 @@ internal static class DocumentSigner
         }
 
         return chain.Build(certificate);
+    }
+
+    private static void RequireTimestamp(SigningOptions options, PdfSignatureOptions signatureOptions)
+    {
+        signatureOptions.TimestampClient = options.TimestampClient
+            ?? throw new RadixFailureException(RadixErrorCode.Signing, "The requested PAdES profile requires a timestamp client.");
+    }
+
+    private static byte[] AddValidationData(byte[] signed, SigningOptions options)
+    {
+        var ltv = new LtvOptions { RevocationSource = options.RevocationSource! };
+        return PdfLtv.AddValidationData(signed, ltv).Pdf;
+    }
+
+    private static byte[] MakeArchive(byte[] signed, SigningOptions options)
+    {
+        var ltv = new LtvOptions { RevocationSource = options.RevocationSource! };
+        return PdfLtv.MakeLta(signed, options.TimestampClient!, ltv).Pdf;
     }
 
     private static void AddSystemRoots(X509Certificate2Collection roots)

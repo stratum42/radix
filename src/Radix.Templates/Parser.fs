@@ -1,3 +1,5 @@
+#nowarn "40"
+
 namespace Radix.Templates
 
 open System
@@ -18,6 +20,8 @@ module internal Parser =
 
     type private State =
         { Text: string
+          LineStarts: int array
+          ByteOffsets: int array
           Fields: Dictionary<string, PlaceholderSchema>
           Locals: string list
           MaxDepth: int }
@@ -35,24 +39,43 @@ module internal Parser =
     let private isNamePart value =
         isLetter value || Char.IsAsciiDigit value || value = '_' || value = '-'
 
-    let private locate (text: string) (index: int) =
-        let mutable line = 1
-        let mutable column = 1
-        let mutable cursor = 0
-        let limit = min index text.Length
-        while cursor < limit do
-            if text[cursor] = '\n' then
-                line <- line + 1
-                column <- 1
+    let private buildLineIndex (text: string) =
+        let starts = ResizeArray<int>()
+        let offsets = ResizeArray<int>()
+        starts.Add 0
+        offsets.Add 0
+        let mutable index = 0
+        let mutable bytes = 0
+        while index < text.Length do
+            let newline = text.AsSpan(index).IndexOf '\n'
+            if newline < 0 then
+                bytes <- bytes + utf8.GetByteCount(text.AsSpan index)
+                index <- text.Length
             else
-                column <- column + 1
-            cursor <- cursor + 1
+                bytes <- bytes + utf8.GetByteCount(text.AsSpan(index, newline + 1))
+                index <- index + newline + 1
+                starts.Add index
+                offsets.Add bytes
+        starts.ToArray(), offsets.ToArray()
 
-        SourceLocation(line, column, utf8.GetByteCount(text.AsSpan(0, limit)))
+    let private locate (state: State) (index: int) =
+        let limit = min index state.Text.Length
+        let lineIndex =
+            let mutable low = 0
+            let mutable high = state.LineStarts.Length - 1
+            while low < high do
+                let mid = (low + high + 1) / 2
+                if state.LineStarts[mid] <= limit then
+                    low <- mid
+                else
+                    high <- mid - 1
+            low
+        let lineStart = state.LineStarts[lineIndex]
+        SourceLocation(lineIndex + 1, limit - lineStart + 1, state.ByteOffsets[lineIndex] + utf8.GetByteCount(state.Text.AsSpan(lineStart, limit - lineStart)))
 
     let private currentLocation : Parser<SourceLocation> =
         getUserState >>= fun state ->
-        getPosition |>> fun position -> locate state.Text (int position.Index)
+        getPosition |>> fun position -> locate state (int position.Index)
 
     let private commandName = many1Satisfy Char.IsAsciiLetter
 
@@ -128,21 +151,51 @@ module internal Parser =
 
         name
 
+    let private fieldTypes =
+        dict [
+            "text", FieldType.Text
+            "number", FieldType.Number
+            "date", FieldType.Date
+            "boolean", FieldType.Boolean
+            "list", FieldType.List
+            "record", FieldType.Record
+        ]
+
     let private parseFieldType location value =
-        match value with
-        | "text" -> Nullable FieldType.Text
-        | "number" -> Nullable FieldType.Number
-        | "date" -> Nullable FieldType.Date
-        | "boolean" -> Nullable FieldType.Boolean
-        | "list" -> Nullable FieldType.List
-        | "record" -> Nullable FieldType.Record
+        match fieldTypes.TryGetValue value with
+        | true, fieldType -> Nullable fieldType
         | _ -> fail location $"The field type '{value}' is not supported."
 
+    type private DeclarationState =
+        { mutable FieldType: Nullable<FieldType>
+          mutable MaxLength: Nullable<int>
+          mutable Language: string | null
+          mutable Required: bool }
+
+    let private declarationHandlers =
+        dict [
+            "type", fun (location: SourceLocation) (state: DeclarationState) (value: string) -> state.FieldType <- parseFieldType location (value.ToLowerInvariant())
+            "max", fun (location: SourceLocation) (state: DeclarationState) (value: string) ->
+                match Int32.TryParse value with
+                | true, parsed when parsed > 0 -> state.MaxLength <- Nullable parsed
+                | _ -> fail location "The maximum length must be a positive integer."
+            "lang", fun (location: SourceLocation) (state: DeclarationState) (value: string) ->
+                match Languages.Normalize value with
+                | Some normalized -> state.Language <- normalized
+                | None -> fail location $"The language tag '{value}' is not supported."
+            "required", fun (location: SourceLocation) (state: DeclarationState) (value: string) ->
+                match value.ToLowerInvariant() with
+                | "true" -> state.Required <- true
+                | "false" -> state.Required <- false
+                | _ -> fail location "The required option must be true or false."
+        ]
+
     let private parseDeclaration location (options: string) =
-        let mutable fieldType = Nullable<FieldType>()
-        let mutable maxLength = Nullable<int>()
-        let mutable language = null
-        let mutable required = true
+        let state =
+            { FieldType = Nullable<FieldType>()
+              MaxLength = Nullable<int>()
+              Language = null
+              Required = true }
         if not (String.IsNullOrWhiteSpace options) then
             for part in options.Split(',', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries) do
                 let separator = part.IndexOf '='
@@ -151,24 +204,11 @@ module internal Parser =
 
                 let key = part.Substring(0, separator).Trim().ToLowerInvariant()
                 let value = part.Substring(separator + 1).Trim()
-                match key with
-                | "type" -> fieldType <- parseFieldType location (value.ToLowerInvariant())
-                | "max" ->
-                    match Int32.TryParse value with
-                    | true, parsed when parsed > 0 -> maxLength <- Nullable parsed
-                    | _ -> fail location "The maximum length must be a positive integer."
-                | "lang" ->
-                    match Languages.Normalize value with
-                    | Some normalized -> language <- normalized
-                    | None -> fail location $"The language tag '{value}' is not supported."
-                | "required" ->
-                    match value.ToLowerInvariant() with
-                    | "true" -> required <- true
-                    | "false" -> required <- false
-                    | _ -> fail location "The required option must be true or false."
+                match declarationHandlers.TryGetValue key with
+                | true, handler -> handler location state value
                 | _ -> fail location $"The declaration option '{key}' is not recognized."
 
-        fieldType, maxLength, language, required
+        state.FieldType, state.MaxLength, state.Language, state.Required
 
     let private mergeDeclaration (existing: PlaceholderSchema) (incoming: PlaceholderSchema) =
         let conflict message =
@@ -210,7 +250,7 @@ module internal Parser =
         let closing = "\\end{" + environment + "}"
         let closeAt = text.IndexOf(closing, int stream.Index, StringComparison.Ordinal)
         if closeAt < 0 then
-            fail (locate text start) $"The {environment} environment is not closed."
+            fail (locate stream.UserState start) $"The {environment} environment is not closed."
             ""
         else
             let finish = closeAt + closing.Length
@@ -245,10 +285,13 @@ module internal Parser =
         builder.ToString()
 
     let private consumePlain (stream: CharStream<State>) =
-        let builder = StringBuilder()
-        while not stream.IsEndOfStream && stream.Peek() <> '%' && stream.Peek() <> '\\' do
-            builder.Append(stream.Read()) |> ignore
-        builder.ToString()
+        let text = stream.UserState.Text
+        let start = int stream.Index
+        let remaining = text.AsSpan start
+        let next = remaining.IndexOfAny('%', '\\')
+        let length = if next < 0 then remaining.Length else next
+        stream.Seek(int64 (start + length))
+        text.Substring(start, length)
 
     let private verbatimEnvironment (text: string) afterName =
         if afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim*}".AsSpan(), StringComparison.Ordinal) then
@@ -257,6 +300,23 @@ module internal Parser =
             Some "verbatim"
         else
             None
+
+    let private literalCommands =
+        dict [
+            "verb", fun stream _ _ slashes _index (name: string) ->
+                skipCount stream (slashes + name.Length)
+                let star = not stream.IsEndOfStream && stream.Peek() = '*'
+                Reply(String('\\', slashes - 1) + consumeVerb stream star)
+            "begin", fun stream text start slashes index (name: string) ->
+                match verbatimEnvironment text (index + name.Length) with
+                | None ->
+                    skipCount stream (slashes + name.Length)
+                    Reply(String('\\', slashes) + name)
+                | Some environment ->
+                    skipCount stream (slashes + name.Length)
+                    let body = consumeVerbatim stream environment (start + slashes - 1)
+                    Reply(String('\\', slashes - 1) + body)
+        ]
 
     let private literalAtom : Parser<string> =
         fun stream ->
@@ -280,29 +340,19 @@ module internal Parser =
                     let name = readName text index
                     if name.StartsWith("radix", StringComparison.Ordinal) then
                         Reply(Error, messageError "radix marker")
-                    elif name = "verb" then
-                        skipCount stream (slashes + name.Length)
-                        let star = not stream.IsEndOfStream && stream.Peek() = '*'
-                        Reply(String('\\', slashes - 1) + consumeVerb stream star)
-                    elif name = "begin" then
-                        match verbatimEnvironment text (index + name.Length) with
-                        | None ->
+                    else
+                        match literalCommands.TryGetValue name with
+                        | true, handler -> handler stream text start slashes index name
+                        | _ when name.Length > 0 ->
                             skipCount stream (slashes + name.Length)
                             Reply(String('\\', slashes) + name)
-                        | Some environment ->
-                            skipCount stream (slashes + name.Length)
-                            let body = consumeVerbatim stream environment (start + slashes - 1)
-                            Reply(String('\\', slashes - 1) + body)
-                    elif name.Length > 0 then
-                        skipCount stream (slashes + name.Length)
-                        Reply(String('\\', slashes) + name)
-                    elif index < text.Length then
-                        skipCount stream slashes
-                        let escaped = stream.Read()
-                        Reply(String('\\', slashes) + string escaped)
-                    else
-                        skipCount stream slashes
-                        Reply(String('\\', slashes))
+                        | _ when index < text.Length ->
+                            skipCount stream slashes
+                            let escaped = stream.Read()
+                            Reply(String('\\', slashes) + string escaped)
+                        | _ ->
+                            skipCount stream slashes
+                            Reply(String('\\', slashes))
             else
                 let plain = consumePlain stream
                 if plain.Length = 0 then
@@ -376,58 +426,63 @@ module internal Parser =
     and private parseMarker depth : Parser<TemplateNode option> =
         radixCommand >>= fun (command, location) ->
         getUserState >>= fun state ->
-        match command with
-        | "radix" ->
-            readBraced >>= fun raw ->
-            let name = validateName location raw
-            noteUse state.Fields state.Locals name location
-            preturn (Some(Field(name, location)))
-        | "radixdeclare" ->
-            readBraced >>= fun rawName ->
-            readBraced >>= fun options ->
-            let name = validateName location rawName
-            let fieldType, maxLength, language, required = parseDeclaration location options
-            let declaration = PlaceholderSchema(name, fieldType, maxLength, language, required, location)
-            match state.Fields.TryGetValue name with
-            | true, existing -> state.Fields[name] <- mergeDeclaration existing declaration
-            | _ -> state.Fields[name] <- declaration
-            preturn None
-        | "radixindex" ->
-            readBraced >>= fun raw ->
-            let alias = validateName location raw
-            preturn (Some(TemplateNode.Index(alias, location)))
-        | "radixrepeat" ->
-            readBraced >>= fun rawCollection ->
-            readBraced >>= fun rawAlias ->
-            let collection = validateName location rawCollection
-            let alias = validateName location rawAlias
-            noteUse state.Fields state.Locals collection location
-            withLocals (alias :: state.Locals) (parseNodes (depth + 1) (Some RepeatClose))
-            |>> fun (body, _) -> Some(Repeat(collection, alias, body, location))
-        | "radixif" ->
-            readBraced >>= fun condition ->
-            let name, expected =
-                let separator = condition.IndexOf '='
-                if separator < 0 then
-                    validateName location condition, None
-                else
-                    validateName location (condition.Substring(0, separator).Trim()), Some(condition.Substring(separator + 1).Trim())
-            noteUse state.Fields state.Locals name location
-            parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenTrue, marker) ->
-                match marker with
-                | Some "radixendif" ->
-                    preturn (Some(Conditional(name, expected, whenTrue, [], location)))
-                | Some "radixelse" ->
-                    parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenFalse, endMarker) ->
-                        if endMarker <> Some "radixendif" then
-                            fail location "A conditional is missing '\\radixendif'."
-                        preturn (Some(Conditional(name, expected, whenTrue, whenFalse, location)))
-                | _ ->
-                    failParser location "A conditional is not closed."
-        | "radixendrepeat" | "radixelse" | "radixendif" ->
+        match (markerHandlers: IDictionary<string, int -> SourceLocation -> State -> Parser<TemplateNode option>>).TryGetValue command with
+        | true, handler -> handler depth location state
+        | _ when command = "radixendrepeat" || command = "radixelse" || command = "radixendif" ->
             failParser location $"The command '\\{command}' has no matching opening command."
         | _ ->
             failParser location $"The command '\\{command}' is not a recognized Radix command."
+
+    and private markerHandlers =
+        dict [
+            "radix", fun _ location (state: State) ->
+                readBraced >>= fun raw ->
+                let name = validateName location raw
+                noteUse state.Fields state.Locals name location
+                preturn (Some(Field(name, location)))
+            "radixdeclare", fun _ location state ->
+                readBraced >>= fun rawName ->
+                readBraced >>= fun options ->
+                let name = validateName location rawName
+                let fieldType, maxLength, language, required = parseDeclaration location options
+                let declaration = PlaceholderSchema(name, fieldType, maxLength, language, required, location)
+                match state.Fields.TryGetValue name with
+                | true, existing -> state.Fields[name] <- mergeDeclaration existing declaration
+                | _ -> state.Fields[name] <- declaration
+                preturn None
+            "radixindex", fun _ location _ ->
+                readBraced >>= fun raw ->
+                let alias = validateName location raw
+                preturn (Some(TemplateNode.Index(alias, location)))
+            "radixrepeat", fun depth location state ->
+                readBraced >>= fun rawCollection ->
+                readBraced >>= fun rawAlias ->
+                let collection = validateName location rawCollection
+                let alias = validateName location rawAlias
+                noteUse state.Fields state.Locals collection location
+                withLocals (alias :: state.Locals) (parseNodes (depth + 1) (Some RepeatClose))
+                |>> fun (body, _) -> Some(Repeat(collection, alias, body, location))
+            "radixif", fun depth location state ->
+                readBraced >>= fun condition ->
+                let name, expected =
+                    let separator = condition.IndexOf '='
+                    if separator < 0 then
+                        validateName location condition, None
+                    else
+                        validateName location (condition.Substring(0, separator).Trim()), Some(condition.Substring(separator + 1).Trim())
+                noteUse state.Fields state.Locals name location
+                parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenTrue, marker) ->
+                    match marker with
+                    | Some "radixendif" ->
+                        preturn (Some(Conditional(name, expected, whenTrue, [], location)))
+                    | Some "radixelse" ->
+                        parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenFalse, endMarker) ->
+                            if endMarker <> Some "radixendif" then
+                                fail location "A conditional is missing '\\radixendif'."
+                            preturn (Some(Conditional(name, expected, whenTrue, whenFalse, location)))
+                    | _ ->
+                        failParser location "A conditional is not closed."
+        ]
 
     let private document = parseNodes 0 None |>> fst
 
@@ -461,7 +516,10 @@ module internal Parser =
                 "The template could not be parsed.")
 
     let private emptyState text maxDepth =
+        let lineStarts, byteOffsets = buildLineIndex text
         { Text = text
+          LineStarts = lineStarts
+          ByteOffsets = byteOffsets
           Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
           Locals = []
           MaxDepth = maxDepth }
@@ -469,7 +527,8 @@ module internal Parser =
     /// <summary>Parses a template and returns its syntax tree and schema.</summary>
     let Parse(source: byte array, maxDepth: int) =
         let text = decode source
-        match runParserOnString document (emptyState text maxDepth) "template" text with
+        let state = emptyState text maxDepth
+        match runParserOnString document state "template" text with
         | Success(nodes, resultState, _) ->
             let placeholders =
                 resultState.Fields.Values
@@ -487,7 +546,7 @@ module internal Parser =
               Languages = languages
               Source = source }
         | Failure(message, error, _) ->
-            fail (locate text (int error.Position.Index)) (describeFailure message)
+            fail (locate state (int error.Position.Index)) (describeFailure message)
 
     let private skipProtectedLiteral : Parser<unit> =
         fun stream ->

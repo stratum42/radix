@@ -34,12 +34,14 @@ module internal Escape =
     let private appendPlain (output: StringBuilder) (source: ReadOnlySpan<byte>) (field: string) =
         let mutable index = 0
         while index < source.Length do
-            let value = source[index]
-            if value < 0x80uy then
-                if isControl (int value) then
+            let ascii = Utf8Scanner.IndexOfNonAscii(source.Slice index)
+            let asciiLength = if ascii < 0 then source.Length - index else ascii
+            if asciiLength > 0 then
+                if Utf8Scanner.IndexOfControl(source.Slice(index, asciiLength)) >= 0 then
                     rejectControl field
-                index <- index + 1
-            else
+                index <- index + asciiLength
+
+            if index < source.Length then
                 let status, rune, consumed = Rune.DecodeFromUtf8(source.Slice index)
                 if status <> Buffers.OperationStatus.Done then
                     raise (RadixFailureException(RadixError(RadixErrorCode.InvalidValue, "A field value is not valid UTF-8.", Field = field)))
@@ -102,10 +104,13 @@ module internal Escape =
 
     /// <summary>Counts Unicode scalar values in escaped or original text.</summary>
     let CountScalars(text: string) =
-        let mutable count = 0
-        let mutable index = 0
-        while index < text.Length do
-            let rune = Rune.GetRuneAt(text, index)
-            count <- count + 1
-            index <- index + rune.Utf16SequenceLength
-        count
+        if text.AsSpan().IndexOfAnyExceptInRange('\u0000', '\u007F') < 0 then
+            Utf8Scanner.CountAsciiScalars(text.AsSpan())
+        else
+            let mutable count = 0
+            let mutable index = 0
+            while index < text.Length do
+                let rune = Rune.GetRuneAt(text, index)
+                count <- count + 1
+                index <- index + rune.Utf16SequenceLength
+            count

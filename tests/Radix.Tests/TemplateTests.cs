@@ -1,4 +1,5 @@
 using System.Text;
+using Radix.Runtime.Text;
 using Radix.Templates;
 
 namespace Radix.Tests;
@@ -123,6 +124,40 @@ public sealed class TemplateTests
         Assert.Equal("A Radix argument is not closed.", error.Error.Message);
         Assert.NotNull(error.Error.Location);
         Assert.Equal(2, error.Error.Location.Value.Line);
+        Assert.Equal(1, error.Error.Location.Value.Column);
+        Assert.Equal(Encoding.UTF8.GetByteCount("Hello\n"), error.Error.Location.Value.Offset);
+    }
+
+    [Fact]
+    public void ParseLocationUsesTheLineIndex()
+    {
+        var source = Encoding.UTF8.GetBytes("café\nsecond\n\\radix{");
+        var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Parse(source, 8));
+        Assert.Equal(3, error.Error.Location!.Value.Line);
+        Assert.Equal(1, error.Error.Location.Value.Column);
+        Assert.Equal(Encoding.UTF8.GetByteCount("café\nsecond\n"), error.Error.Location.Value.Offset);
+    }
+
+    [Fact]
+    public void AsciiScalarCountUsesTheFastPath()
+    {
+        Assert.Equal(11, Escape.CountScalars("plain ascii"));
+        Assert.Equal(4, Escape.CountScalars("café"));
+        Assert.Equal(Utf8Scanner.CountAsciiScalars("plain ascii".AsSpan()), Escape.CountScalars("plain ascii"));
+    }
+
+    [Fact]
+    public void ControlCharactersAreRejected()
+    {
+        var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes(@"\begin{document}\radix{title}\end{document}"), 8);
+        var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Fill(
+            parsed,
+            new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("bad\u0001value") },
+            "en",
+            4096,
+            1024,
+            10));
+        Assert.Equal(RadixErrorCode.Injection, error.Error.Code);
     }
 
     [Fact]

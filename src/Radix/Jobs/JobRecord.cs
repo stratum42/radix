@@ -11,6 +11,8 @@ internal sealed class JobRecord
 
     public string TemplateBlob { get; set; } = string.Empty;
 
+    public string? ParseHash { get; set; }
+
     public string ValuesBlob { get; set; } = string.Empty;
 
     public string? FilledBlob { get; set; }

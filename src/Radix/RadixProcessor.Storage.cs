@@ -10,6 +10,7 @@ public sealed partial class RadixProcessor
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JobRecord>> _waiters = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ParsedTemplate> _parsedCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<ParsedTemplate>>> _parseFlights = new(StringComparer.Ordinal);
 
     private async Task<JobRecord> WaitForTerminalAsync(string jobId, CancellationToken cancellationToken)
     {
@@ -52,8 +53,17 @@ public sealed partial class RadixProcessor
             ?? throw new RadixFailureException(RadixErrorCode.StorageCorruption, "A stored job record is invalid.");
     }
 
-    private void WriteJob(JobRecord record) =>
-        WriteJobAsync(record, CancellationToken.None).GetAwaiter().GetResult();
+    private async Task<JobRecord> ReadJobAsync(string jobId, CancellationToken cancellationToken)
+    {
+        var stored = await _store.TryGetAsync("job/" + jobId, cancellationToken).ConfigureAwait(false);
+        if (!stored.Found)
+        {
+            throw new RadixFailureException(RadixErrorCode.JobNotFound, $"The job '{jobId}' was not found.");
+        }
+
+        return JsonSerializer.Deserialize<JobRecord>(stored.Value, JsonOptions)
+            ?? throw new RadixFailureException(RadixErrorCode.StorageCorruption, "A stored job record is invalid.");
+    }
 
     private Task WriteJobAsync(JobRecord record, CancellationToken cancellationToken) =>
         _store.PutAsync("job/" + record.JobId, JsonSerializer.SerializeToUtf8Bytes(record, JsonOptions), cancellationToken);

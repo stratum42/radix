@@ -112,22 +112,34 @@ internal static partial class LogAnalyzer
         return prefix.Length + 1;
     }
 
+    private static readonly (string Needle, string Code)[] ClassifyRules =
+    [
+        ("Undefined control sequence", "tex.undefined-control-sequence"),
+        ("not found", "tex.missing-file"),
+        ("cannot be found", "tex.missing-file"),
+        ("font", "tex.font")
+    ];
+
+    private static readonly (Func<ImmutableArray<RadixDiagnostic>.Builder, string, bool> Match, RadixErrorCode Code)[] SelectRules =
+    [
+        (static (diagnostics, log) =>
+            diagnostics.Any(diagnostic => diagnostic.Code is "tex.font" or "tex.missing-glyph") ||
+            (log.Contains("fontspec", StringComparison.OrdinalIgnoreCase) && log.Contains("cannot be found", StringComparison.OrdinalIgnoreCase)),
+            RadixErrorCode.FontUnavailable),
+        (static (_, log) =>
+            log.Contains("Unknown language", StringComparison.OrdinalIgnoreCase) ||
+            log.Contains("hyphenation patterns", StringComparison.OrdinalIgnoreCase),
+            RadixErrorCode.LanguageUnavailable)
+    ];
+
     private static string Classify(string message)
     {
-        if (message.Contains("Undefined control sequence", StringComparison.OrdinalIgnoreCase))
+        foreach (var rule in ClassifyRules)
         {
-            return "tex.undefined-control-sequence";
-        }
-
-        if (message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("cannot be found", StringComparison.OrdinalIgnoreCase))
-        {
-            return "tex.missing-file";
-        }
-
-        if (message.Contains("font", StringComparison.OrdinalIgnoreCase))
-        {
-            return "tex.font";
+            if (message.Contains(rule.Needle, StringComparison.OrdinalIgnoreCase))
+            {
+                return rule.Code;
+            }
         }
 
         return "tex.error";
@@ -135,16 +147,12 @@ internal static partial class LogAnalyzer
 
     private static RadixErrorCode SelectCode(ImmutableArray<RadixDiagnostic>.Builder diagnostics, string log)
     {
-        if (diagnostics.Any(diagnostic => diagnostic.Code is "tex.font" or "tex.missing-glyph") ||
-            log.Contains("fontspec", StringComparison.OrdinalIgnoreCase) && log.Contains("cannot be found", StringComparison.OrdinalIgnoreCase))
+        foreach (var rule in SelectRules)
         {
-            return RadixErrorCode.FontUnavailable;
-        }
-
-        if (log.Contains("Unknown language", StringComparison.OrdinalIgnoreCase) ||
-            log.Contains("hyphenation patterns", StringComparison.OrdinalIgnoreCase))
-        {
-            return RadixErrorCode.LanguageUnavailable;
+            if (rule.Match(diagnostics, log))
+            {
+                return rule.Code;
+            }
         }
 
         return RadixErrorCode.Compilation;

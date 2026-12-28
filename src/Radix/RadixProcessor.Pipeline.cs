@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Radix.Compilation;
 using Radix.Jobs;
 using Radix.Signing;
@@ -10,6 +11,7 @@ public sealed partial class RadixProcessor
     private async Task RecoverAsync(CancellationToken cancellationToken)
     {
         TexCompiler.Cleanup(Path.Combine(_options.DataDirectory, "compile"));
+        var recovered = new List<JobRecord>();
         foreach (var key in _store.ScanKeys("job/"))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -19,21 +21,22 @@ public sealed partial class RadixProcessor
                 continue;
             }
 
-            await EnqueueAsync(record, cancellationToken).ConfigureAwait(false);
+            recovered.Add(record);
         }
+
+        await Parallel.ForEachAsync(
+            recovered,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = _options.Parallelism.QueueCapacity,
+                CancellationToken = cancellationToken
+            },
+            async (record, token) => await EnqueueAsync(record, token).ConfigureAwait(false)).ConfigureAwait(false);
     }
 
     private async Task EnqueueAsync(JobRecord record, CancellationToken cancellationToken)
     {
-        var pool = record.State switch
-        {
-            JobState.Accepted => _parsePool,
-            JobState.Parsed => _fillPool,
-            JobState.Filled => _compilePool,
-            JobState.Compiled => _signPool,
-            _ => null
-        };
-
+        var pool = StagePoolFor(record.State);
         if (pool is not null)
         {
             await pool.EnqueueAsync(record.JobId, cancellationToken).ConfigureAwait(false);
@@ -45,7 +48,7 @@ public sealed partial class RadixProcessor
         JobRecord record;
         try
         {
-            record = ReadJob(jobId);
+            record = await ReadJobAsync(jobId, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -58,7 +61,7 @@ public sealed partial class RadixProcessor
             };
             try
             {
-                if (_store.TryGet("job/" + jobId, out _))
+                if ((await _store.TryGetAsync("job/" + jobId, CancellationToken.None).ConfigureAwait(false)).Found)
                 {
                     await WriteJobAsync(failed, CancellationToken.None).ConfigureAwait(false);
                 }
@@ -108,8 +111,9 @@ public sealed partial class RadixProcessor
 
     private async Task ParseJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
-        var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
-        var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
+        var template = TemplateArchive.Unpack(await _store.GetBlobAsync(record.TemplateBlob, cancellationToken).ConfigureAwait(false));
+        record.ParseHash = Convert.ToHexString(SHA256.HashData(template.Source.Span));
+        var parsed = await ParseTemplateAsync(record.ParseHash, template, cancellationToken).ConfigureAwait(false);
         record.Languages = parsed.Languages.ToList();
         if (!record.Languages.Contains(record.DefaultLanguage, StringComparer.Ordinal))
         {
@@ -124,9 +128,19 @@ public sealed partial class RadixProcessor
 
     private async Task FillJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
-        var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
-        var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
-        var values = ValueCodec.Decode(_store.GetBlob(record.ValuesBlob));
+        var template = TemplateArchive.Unpack(await _store.GetBlobAsync(record.TemplateBlob, cancellationToken).ConfigureAwait(false));
+        ParsedTemplate parsed;
+        if (record.ParseHash is not null && _parsedCache.TryGetValue(record.ParseHash, out var reused))
+        {
+            Interlocked.Increment(ref _parseCacheHits);
+            parsed = reused;
+        }
+        else
+        {
+            parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
+        }
+
+        var values = ValueCodec.Decode(await _store.GetBlobAsync(record.ValuesBlob, cancellationToken).ConfigureAwait(false));
         var filled = TemplateEngine.Fill(
             parsed,
             values,
@@ -150,8 +164,8 @@ public sealed partial class RadixProcessor
 
     private async Task CompileJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
-        var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
-        var source = _store.GetBlob(record.FilledBlob!);
+        var template = TemplateArchive.Unpack(await _store.GetBlobAsync(record.TemplateBlob, cancellationToken).ConfigureAwait(false));
+        var source = await _store.GetBlobAsync(record.FilledBlob!, cancellationToken).ConfigureAwait(false);
         var pdf = await CompileOrReuseAsync(record, template, source, cancellationToken).ConfigureAwait(false);
 
         if (record.RequireEmbeddedFonts)
@@ -183,7 +197,7 @@ public sealed partial class RadixProcessor
             throw new RadixFailureException(RadixErrorCode.Signing, "The registered signer does not match the certificate recorded for this job.");
         }
 
-        var pdf = _store.GetBlob(record.PdfBlob!);
+        var pdf = await _store.GetBlobAsync(record.PdfBlob!, cancellationToken).ConfigureAwait(false);
         var options = new SigningOptions
         {
             Signer = signer,

@@ -48,17 +48,41 @@ module internal Expand =
                 index <- index + 1
             if missing then None else Some current
 
+    let private presence : (RadixValue -> bool) array =
+        [| (fun _ -> false)
+           (fun value -> value.GetUtf8().Length > 0)
+           (fun _ -> true)
+           (fun _ -> true)
+           (fun value -> value.GetBoolean())
+           (fun value -> value.GetList().Length > 0)
+           (fun value -> value.GetRecord().Count > 0) |]
+
     let private isPresent (value: RadixValue option) =
         match value with
         | None -> false
         | Some value ->
-            match value.Kind with
-            | RadixValueKind.Null -> false
-            | RadixValueKind.Text -> value.GetUtf8().Length > 0
-            | RadixValueKind.Boolean -> value.GetBoolean()
-            | RadixValueKind.List -> value.GetList().Length > 0
-            | RadixValueKind.Record -> value.GetRecord().Count > 0
-            | _ -> true
+            let kind = int value.Kind
+            kind >= 0 && kind < presence.Length && presence[kind] value
+
+    let private compatible =
+        // Rows are FieldType, columns are RadixValueKind. Null is accepted for every declared type.
+        array2D [
+            [ false; true;  false; false; false; false; false ]
+            [ false; true;  true;  false; false; false; false ]
+            [ false; true;  false; true;  false; false; false ]
+            [ false; false; false; false; true;  false; false ]
+            [ false; false; false; false; false; true;  false ]
+            [ false; false; false; false; false; false; true  ]
+        ]
+
+    let private formatters : (RadixValue -> CultureInfo -> string -> SourceLocation -> int -> string) array =
+        [| (fun _ _ _ _ _ -> "")
+           (fun value _ field _ maxFieldBytes -> Escape.Text(value.GetUtf8().Span, field, maxFieldBytes))
+           (fun value culture _ _ _ -> value.GetNumber().ToString(culture))
+           (fun value culture _ _ _ -> value.GetDate().ToString("d", culture))
+           (fun value _ _ _ _ -> if value.GetBoolean() then "true" else "false")
+           (fun _ _ field location _ -> fail RadixErrorCode.InvalidValue "A list cannot be inserted directly." field location)
+           (fun _ _ field location _ -> fail RadixErrorCode.InvalidValue "A record cannot be inserted directly." field location) |]
 
     let private formatValue (value: RadixValue) (declaration: PlaceholderSchema option) (defaultLanguage: string) field location maxFieldBytes =
         let language =
@@ -69,16 +93,12 @@ module internal Expand =
                 | language -> language
             | _ -> defaultLanguage
         let culture = Languages.Culture language
+        let kind = int value.Kind
         let text =
-            match value.Kind with
-            | RadixValueKind.Null -> ""
-            | RadixValueKind.Text -> Escape.Text(value.GetUtf8().Span, field, maxFieldBytes)
-            | RadixValueKind.Number -> value.GetNumber().ToString(culture)
-            | RadixValueKind.Date -> value.GetDate().ToString("d", culture)
-            | RadixValueKind.Boolean -> if value.GetBoolean() then "true" else "false"
-            | RadixValueKind.List -> fail RadixErrorCode.InvalidValue "A list cannot be inserted directly." field location
-            | RadixValueKind.Record -> fail RadixErrorCode.InvalidValue "A record cannot be inserted directly." field location
-            | _ -> fail RadixErrorCode.InvalidValue "The value kind is unknown." field location
+            if kind < 0 || kind >= formatters.Length then
+                fail RadixErrorCode.InvalidValue "The value kind is unknown." field location
+            else
+                formatters[kind] value culture field location maxFieldBytes
 
         match declaration with
         | Some declaration when declaration.MaxLength.HasValue && Escape.CountScalars(value.ToString()) > declaration.MaxLength.Value ->
@@ -87,20 +107,12 @@ module internal Expand =
 
         match declaration with
         | Some declaration when declaration.Type.HasValue ->
-            let expected = declaration.Type.Value
-            let compatible =
-                match expected, value.Kind with
-                | FieldType.Text, RadixValueKind.Text -> true
-                | FieldType.Number, RadixValueKind.Number -> true
-                | FieldType.Number, RadixValueKind.Text -> true
-                | FieldType.Date, RadixValueKind.Date -> true
-                | FieldType.Date, RadixValueKind.Text -> true
-                | FieldType.Boolean, RadixValueKind.Boolean -> true
-                | FieldType.List, RadixValueKind.List -> true
-                | FieldType.Record, RadixValueKind.Record -> true
-                | _, RadixValueKind.Null -> true
-                | _ -> false
-            if not compatible then
+            let expected = int declaration.Type.Value
+            let actual = int value.Kind
+            let accepted =
+                value.Kind = RadixValueKind.Null
+                || (expected >= 0 && expected < compatible.GetLength(0) && actual >= 0 && actual < compatible.GetLength(1) && compatible[expected, actual])
+            if not accepted then
                 fail RadixErrorCode.InvalidValue $"The value of '{field}' does not match its declared type." field location
         | _ -> ()
 
@@ -157,14 +169,13 @@ module internal Expand =
             if expandedBytes > maxExpandedBytes then
                 raise (RadixFailureException(RadixError(RadixErrorCode.ResourceLimit, "The expanded template exceeds the maximum size.")))
 
-            for character in text do
-                if atLineStart then
-                    lineMap.Add origin
-                    atLineStart <- false
+            if text.Length > 0 && atLineStart then
+                lineMap.Add origin
+                atLineStart <- false
 
-                output.Append character |> ignore
-                if character = '\n' then
-                    atLineStart <- true
+            output.Append text |> ignore
+            if text.Length > 0 && text[text.Length - 1] = '\n' then
+                atLineStart <- true
 
         let appendLiteral (text: string) (location: SourceLocation) =
             let mutable line = location.Line
@@ -173,17 +184,15 @@ module internal Expand =
             while index < text.Length do
                 let start = index
                 let startColumn = column
-                while index < text.Length && text[index] <> '\n' do
-                    index <- index + 1
-                    column <- column + 1
-
-                if index < text.Length then
-                    append (text.Substring(start, index - start + 1)) (SourceLocation(line, startColumn, 0))
+                let newline = text.AsSpan(index).IndexOf '\n'
+                if newline < 0 then
+                    append (text.Substring start) (SourceLocation(line, startColumn, 0))
+                    index <- text.Length
+                else
+                    append (text.Substring(start, newline + 1)) (SourceLocation(line, startColumn, 0))
                     line <- line + 1
                     column <- 1
-                    index <- index + 1
-                else if index > start then
-                    append (text.Substring(start, index - start)) (SourceLocation(line, startColumn, 0))
+                    index <- index + newline + 1
 
         let rec render nodes scopes =
             for node in nodes do

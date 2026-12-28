@@ -54,6 +54,23 @@ static void FuzzUtf8(Random random)
         throw new InvalidOperationException("Delimiter scan does not match the scalar scan.");
     }
 
+    var control = Utf8Scanner.IndexOfControl(bytes);
+    var scalarControl = -1;
+    for (var i = 0; i < bytes.Length; i++)
+    {
+        var value = bytes[i];
+        if ((value < 0x20 && value != 0x09 && value != 0x0A && value != 0x0D) || value == 0x7F)
+        {
+            scalarControl = i;
+            break;
+        }
+    }
+
+    if (control != scalarControl)
+    {
+        throw new InvalidOperationException("Control scan does not match the scalar scan.");
+    }
+
     if (invalid < -1 || invalid >= bytes.Length)
     {
         throw new InvalidOperationException("UTF-8 scan returned an invalid index.");

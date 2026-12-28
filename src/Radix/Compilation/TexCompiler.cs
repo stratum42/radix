@@ -10,12 +10,14 @@ internal sealed class TexCompiler
     private readonly int _maxPdfBytes;
     private readonly int _maxLogBytes;
     private readonly SemaphoreSlim _compilationSlots;
+    private readonly int _maxConcurrentCompilations;
 
     internal TexCompiler(string workRoot, int maxPdfBytes, int maxLogBytes, int maxConcurrentCompilations)
     {
         _workRoot = workRoot;
         _maxPdfBytes = maxPdfBytes;
         _maxLogBytes = maxLogBytes;
+        _maxConcurrentCompilations = maxConcurrentCompilations;
         _compilationSlots = new SemaphoreSlim(maxConcurrentCompilations, maxConcurrentCompilations);
         Directory.CreateDirectory(_workRoot);
     }
@@ -47,7 +49,7 @@ internal sealed class TexCompiler
         try
         {
             Directory.CreateDirectory(workDirectory);
-            LanguagePreflight.EnsureAvailable(languages, options.TexDirectory, cancellationToken);
+            await LanguagePreflight.EnsureAvailableAsync(languages, options.TexDirectory, _maxConcurrentCompilations, cancellationToken).ConfigureAwait(false);
             if (auxiliary is not null)
             {
                 foreach (var file in auxiliary)

@@ -37,24 +37,10 @@ internal static class SourceInjector
 
     private static SourceLocation[] SpliceMap(ReadOnlySpan<SourceLocation> lineMap, string text, int insertIndex, string setup)
     {
-        var insertLine = 1;
-        for (var i = 0; i < insertIndex; i++)
-        {
-            if (text[i] == '\n')
-            {
-                insertLine++;
-            }
-        }
+        var insertLine = 1 + text.AsSpan(0, insertIndex).Count('\n');
 
         var origin = insertLine - 1 < lineMap.Length ? lineMap[insertLine - 1] : new SourceLocation(0, 1, 0);
-        var setupLines = 0;
-        foreach (var character in setup)
-        {
-            if (character == '\n')
-            {
-                setupLines++;
-            }
-        }
+        var setupLines = setup.AsSpan().Count('\n');
 
         var map = new SourceLocation[lineMap.Length + setupLines];
         var written = 0;

@@ -13,10 +13,11 @@ public sealed partial class RadixProcessor
     {
         var cacheKey = CompilationCacheKey("cache/pdf/", source, template, record);
         var auxKey = CompilationCacheKey("cache/aux/", SHA256.HashData(template.Source.Span), template, record);
-        if (_store.TryGet(cacheKey, out var cachedId))
+        var cached = await _store.TryGetAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+        if (cached.Found)
         {
             Interlocked.Increment(ref _pdfCacheHits);
-            return _store.GetBlob(Encoding.UTF8.GetString(cachedId));
+            return await _store.GetBlobAsync(Encoding.UTF8.GetString(cached.Value), cancellationToken).ConfigureAwait(false);
         }
 
         var compilation = new CompilationOptions
@@ -29,12 +30,15 @@ public sealed partial class RadixProcessor
             RequireEmbeddedFonts = record.RequireEmbeddedFonts
         };
         IReadOnlyDictionary<string, byte[]>? auxiliary = null;
-        if (_store.TryGet(auxKey, out var auxId))
+        var cachedAux = await _store.TryGetAsync(auxKey, cancellationToken).ConfigureAwait(false);
+        if (cachedAux.Found)
         {
-            auxiliary = AuxiliaryCodec.Decode(_store.GetBlob(Encoding.UTF8.GetString(auxId)));
+            auxiliary = AuxiliaryCodec.Decode(await _store.GetBlobAsync(Encoding.UTF8.GetString(cachedAux.Value), cancellationToken).ConfigureAwait(false));
         }
 
-        var lineMap = record.MapBlob is null ? [] : LineMapCodec.Decode(_store.GetBlob(record.MapBlob));
+        var lineMap = record.MapBlob is null
+            ? []
+            : LineMapCodec.Decode(await _store.GetBlobAsync(record.MapBlob, cancellationToken).ConfigureAwait(false));
         var compiled = await _compiler.CompileAsync(source, template.Assets, record.Languages, compilation, lineMap, auxiliary, cancellationToken).ConfigureAwait(false);
         await _store.EvictCacheAsync(DurableStore.EstimateBlobBytes(compiled.Pdf.Length), cancellationToken).ConfigureAwait(false);
         var blob = await _store.PutBlobAsync(compiled.Pdf, cancellationToken).ConfigureAwait(false);
@@ -54,6 +58,39 @@ public sealed partial class RadixProcessor
         }
 
         var hash = Convert.ToHexString(SHA256.HashData(template.Source.Span));
+        return await ParseTemplateAsync(hash, template, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ParsedTemplate> ParseTemplateAsync(string hash, RadixTemplate template, CancellationToken cancellationToken)
+    {
+        if (_parsedCache.TryGetValue(hash, out var cached))
+        {
+            Interlocked.Increment(ref _parseCacheHits);
+            return cached;
+        }
+
+        var lazy = new Lazy<Task<ParsedTemplate>>(() => ParseAndStoreAsync(hash, template));
+        var flight = _parseFlights.GetOrAdd(hash, lazy);
+        if (!ReferenceEquals(flight, lazy))
+        {
+            Interlocked.Increment(ref _parseCacheHits);
+        }
+
+        try
+        {
+            return await flight.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (flight.IsValueCreated && flight.Value.IsCompleted)
+            {
+                _parseFlights.TryRemove(new KeyValuePair<string, Lazy<Task<ParsedTemplate>>>(hash, flight));
+            }
+        }
+    }
+
+    private async Task<ParsedTemplate> ParseAndStoreAsync(string hash, RadixTemplate template)
+    {
         if (_parsedCache.TryGetValue(hash, out var cached))
         {
             Interlocked.Increment(ref _parseCacheHits);
@@ -61,12 +98,12 @@ public sealed partial class RadixProcessor
         }
 
         var cacheKey = "cache/parse/" + hash;
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_store.TryGet(cacheKey, out var stored))
+        var stored = await _store.TryGetAsync(cacheKey, CancellationToken.None).ConfigureAwait(false);
+        if (stored.Found)
         {
             try
             {
-                var decoded = TemplateCodec.Decode(stored);
+                var decoded = TemplateCodec.Decode(stored.Value);
                 _parsedCache.TryAdd(hash, decoded);
                 Interlocked.Increment(ref _parseCacheHits);
                 return decoded;
@@ -79,8 +116,8 @@ public sealed partial class RadixProcessor
 
         var parsed = TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth);
         var encoded = TemplateCodec.Encode(parsed);
-        await _store.EvictCacheAsync(DurableStore.EstimateRecordBytes(encoded.Length), cancellationToken).ConfigureAwait(false);
-        await _store.PutAsync(cacheKey, encoded, cancellationToken).ConfigureAwait(false);
+        await _store.EvictCacheAsync(DurableStore.EstimateRecordBytes(encoded.Length), CancellationToken.None).ConfigureAwait(false);
+        await _store.PutAsync(cacheKey, encoded, CancellationToken.None).ConfigureAwait(false);
         return _parsedCache.GetOrAdd(hash, parsed);
     }
 

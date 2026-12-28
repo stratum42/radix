@@ -11,11 +11,11 @@ Radix is a stateful processor. A `RadixProcessor` is opened with one `RadixConfi
 5. Sign workers apply a PAdES signature and store the result.
 6. The signed PDF remains stored until the caller acknowledges the job.
 
-Each stage uses an explicitly configured number of dedicated threads and a bounded queue. Compilation concurrency is limited separately from the worker count.
+Each stage uses an explicitly configured number of dedicated threads and a bounded queue. Each worker runs one stage at a time. Compilation concurrency is limited separately from the worker count. Parse results are reused across fill, and concurrent cache misses for the same template share one parse.
 
 ## Storage
 
-Job records, templates, values, filled source, PDFs, and cache entries are stored as encrypted, checksummed records. Large artifacts are split into chunks. The write-ahead log is synchronized before a submission is acknowledged.
+Job records, templates, values, filled source, PDFs, and cache entries are stored as encrypted, checksummed records. Large artifacts are split into chunks. Reads decrypt records concurrently. Writes stay serialized so ZoneTree commits remain ordered. The write-ahead log is synchronized before a submission is acknowledged.
 
 Private signing keys, signing callbacks, timestamp clients, and revocation sources are not stored. A recovered job whose signing material is unavailable waits in `AwaitingSigner` until the caller registers the named signer, timestamp client, and revocation source again. `WaitAsync` returns `AwaitingSigner` instead of waiting indefinitely.
 

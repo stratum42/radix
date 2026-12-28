@@ -71,22 +71,45 @@ internal static class TexLocator
             }
         }
 
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        foreach (var directory in DefaultDirectories())
         {
-            yield return @"C:\texlive\2025\bin\windows";
-            yield return @"C:\texlive\2024\bin\windows";
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            yield return Path.Combine(local, "Programs", "MiKTeX", "miktex", "bin", "x64");
+            yield return directory;
         }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+    }
+
+    private static readonly (OSPlatform Platform, Func<IEnumerable<string>> Directories)[] PlatformDirectories =
+    [
+        (OSPlatform.Windows, WindowsDirectories),
+        (OSPlatform.OSX, static () =>
+        [
+            "/Library/TeX/texbin",
+            "/usr/local/texlive/2025/bin/universal-darwin"
+        ]),
+        (OSPlatform.Linux, static () =>
+        [
+            "/usr/bin",
+            "/usr/local/bin"
+        ])
+    ];
+
+    private static IEnumerable<string> DefaultDirectories()
+    {
+        foreach (var entry in PlatformDirectories)
         {
-            yield return "/Library/TeX/texbin";
-            yield return "/usr/local/texlive/2025/bin/universal-darwin";
+            if (RuntimeInformation.IsOSPlatform(entry.Platform))
+            {
+                return entry.Directories();
+            }
         }
-        else
-        {
-            yield return "/usr/bin";
-            yield return "/usr/local/bin";
-        }
+
+        return PlatformDirectories[^1].Directories();
+    }
+
+    private static IEnumerable<string> WindowsDirectories()
+    {
+        yield return @"C:\texlive\2025\bin\windows";
+        yield return @"C:\texlive\2024\bin\windows";
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        yield return Path.Combine(local, "Programs", "MiKTeX", "miktex", "bin", "x64");
     }
 }

@@ -52,6 +52,15 @@ internal sealed class DurableStore : IDisposable
         return true;
     }
 
+    /// <summary>Reads and decrypts a record without occupying the caller during storage I/O.</summary>
+    internal Task<(bool Found, byte[] Value)> TryGetAsync(string key, CancellationToken cancellationToken) =>
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var found = TryGet(key, out var value);
+            return (found, value);
+        }, cancellationToken);
+
     internal async Task PutAsync(string key, ReadOnlyMemory<byte> value, CancellationToken cancellationToken)
     {
         var encrypted = _cipher.Encrypt(key, value.Span);
@@ -163,6 +172,14 @@ internal sealed class DurableStore : IDisposable
 
         return output;
     }
+
+    /// <summary>Materializes a blob without occupying the caller during storage I/O.</summary>
+    internal Task<byte[]> GetBlobAsync(string blobId, CancellationToken cancellationToken) =>
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return GetBlob(blobId);
+        }, cancellationToken);
 
     internal async Task DeleteBlobAsync(string blobId, CancellationToken cancellationToken)
     {

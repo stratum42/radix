@@ -2,7 +2,7 @@ using System.Threading.Channels;
 
 namespace Radix.Runtime.Parallel;
 
-/// <summary>Runs a fixed number of dedicated workers over a bounded queue.</summary>
+/// <summary>Runs a fixed number of dedicated workers over a bounded queue. Each worker runs one stage at a time.</summary>
 /// <typeparam name="T">The work item type.</typeparam>
 internal sealed class StagePool<T> : IAsyncDisposable
 {
@@ -47,6 +47,7 @@ internal sealed class StagePool<T> : IAsyncDisposable
 
     private void Run()
     {
+        // Each dedicated worker blocks here until its current stage finishes. Stage work stays off the thread pool.
         var reader = _channel.Reader;
         var token = _stop.Token;
         try

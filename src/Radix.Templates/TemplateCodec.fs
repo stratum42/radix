@@ -1,3 +1,5 @@
+#nowarn "40"
+
 namespace Radix.Templates
 
 open System
@@ -64,25 +66,32 @@ module internal TemplateCodec =
     let rec private readNodes (reader: BinaryReader) =
         let count = reader.ReadInt32()
         [ for _ in 1..count ->
-            match reader.ReadByte() with
-            | 1uy ->
+            let tag = reader.ReadByte()
+            if int tag >= nodeReaders.Length then
+                raise (RadixFailureException(RadixErrorCode.StorageCorruption, $"A stored template node tag '{tag}' is invalid."))
+            match nodeReaders[int tag] with
+            | Some readerNode -> readerNode reader
+            | None -> raise (RadixFailureException(RadixErrorCode.StorageCorruption, $"A stored template node tag '{tag}' is invalid.")) ]
+
+    and private nodeReaders : (BinaryReader -> TemplateNode) option array =
+        [| None
+           Some(fun reader ->
                 let length = reader.ReadInt32()
-                Literal(reader.ReadBytes length, readLocation reader)
-            | 2uy -> Field(readString reader, readLocation reader)
-            | 3uy -> TemplateNode.Index(readString reader, readLocation reader)
-            | 4uy ->
+                Literal(reader.ReadBytes length, readLocation reader))
+           Some(fun reader -> Field(readString reader, readLocation reader))
+           Some(fun reader -> TemplateNode.Index(readString reader, readLocation reader))
+           Some(fun reader ->
                 let collection = readString reader
                 let alias = readString reader
                 let location = readLocation reader
-                Repeat(collection, alias, readNodes reader, location)
-            | 5uy ->
+                Repeat(collection, alias, readNodes reader, location))
+           Some(fun reader ->
                 let name = readString reader
                 let expected = if reader.ReadBoolean() then Some(readString reader) else None
                 let location = readLocation reader
                 let whenTrue = readNodes reader
                 let whenFalse = readNodes reader
-                Conditional(name, expected, whenTrue, whenFalse, location)
-            | tag -> raise (RadixFailureException(RadixErrorCode.StorageCorruption, $"A stored template node tag '{tag}' is invalid.")) ]
+                Conditional(name, expected, whenTrue, whenFalse, location)) |]
 
     /// <summary>Encodes a parsed template.</summary>
     let Encode(template: ParsedTemplate) =

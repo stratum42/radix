@@ -35,48 +35,49 @@ internal static class ValueCodec
             StringComparer.Ordinal);
     }
 
+    private static readonly Action<Utf8JsonWriter, RadixValue>[] Writers =
+    [
+        static (writer, _) => writer.WriteNullValue(),
+        static (writer, value) => writer.WriteStringValue(value.GetText()),
+        static (writer, value) => writer.WriteNumberValue(value.GetNumber()),
+        static (writer, value) =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("$date", value.GetDate().ToString("yyyy-MM-dd"));
+            writer.WriteEndObject();
+        },
+        static (writer, value) => writer.WriteBooleanValue(value.GetBoolean()),
+        static (writer, value) =>
+        {
+            writer.WriteStartArray();
+            foreach (var item in value.GetList())
+            {
+                Write(writer, item);
+            }
+
+            writer.WriteEndArray();
+        },
+        static (writer, value) =>
+        {
+            writer.WriteStartObject();
+            foreach (var field in value.GetRecord().OrderBy(field => field.Key, StringComparer.Ordinal))
+            {
+                writer.WritePropertyName(field.Key);
+                Write(writer, field.Value);
+            }
+
+            writer.WriteEndObject();
+        }
+    ];
+
     private static void Write(Utf8JsonWriter writer, RadixValue value)
     {
-        switch (value.Kind)
+        var kind = (int)value.Kind;
+        if ((uint)kind >= (uint)Writers.Length)
         {
-            case RadixValueKind.Null:
-                writer.WriteNullValue();
-                break;
-            case RadixValueKind.Text:
-                writer.WriteStringValue(value.GetText());
-                break;
-            case RadixValueKind.Number:
-                writer.WriteNumberValue(value.GetNumber());
-                break;
-            case RadixValueKind.Date:
-                writer.WriteStartObject();
-                writer.WriteString("$date", value.GetDate().ToString("yyyy-MM-dd"));
-                writer.WriteEndObject();
-                break;
-            case RadixValueKind.Boolean:
-                writer.WriteBooleanValue(value.GetBoolean());
-                break;
-            case RadixValueKind.List:
-                writer.WriteStartArray();
-                foreach (var item in value.GetList())
-                {
-                    Write(writer, item);
-                }
-
-                writer.WriteEndArray();
-                break;
-            case RadixValueKind.Record:
-                writer.WriteStartObject();
-                foreach (var field in value.GetRecord().OrderBy(field => field.Key, StringComparer.Ordinal))
-                {
-                    writer.WritePropertyName(field.Key);
-                    Write(writer, field.Value);
-                }
-
-                writer.WriteEndObject();
-                break;
-            default:
-                throw new RadixFailureException(RadixErrorCode.InvalidValue, "A field value has an unknown kind.");
+            throw new RadixFailureException(RadixErrorCode.InvalidValue, "A field value has an unknown kind.");
         }
+
+        Writers[kind](writer, value);
     }
 }

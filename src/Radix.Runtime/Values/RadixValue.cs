@@ -163,16 +163,26 @@ public sealed class RadixValue
         ? _fields
         : throw new InvalidOperationException("The value is not a record.");
 
+    private static readonly Func<RadixValue, string>[] Formatters =
+    [
+        static _ => string.Empty,
+        static value => value.GetText(),
+        static value => value._number.ToString(CultureInfo.InvariantCulture),
+        static value => value._date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        static value => value._boolean ? "true" : "false",
+        static value => $"[{string.Join(", ", value._items.Select(item => item.ToString()))}]",
+        static value => $"{{{string.Join(", ", value._fields.Select(field => $"{field.Key}: {field.Value}"))}}}"
+    ];
+
     /// <summary>Returns a stable textual representation of the value.</summary>
-    public override string ToString() => Kind switch
+    public override string ToString()
     {
-        RadixValueKind.Null => string.Empty,
-        RadixValueKind.Text => GetText(),
-        RadixValueKind.Number => _number.ToString(CultureInfo.InvariantCulture),
-        RadixValueKind.Date => _date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        RadixValueKind.Boolean => _boolean ? "true" : "false",
-        RadixValueKind.List => $"[{string.Join(", ", _items.Select(item => item.ToString()))}]",
-        RadixValueKind.Record => $"{{{string.Join(", ", _fields.Select(field => $"{field.Key}: {field.Value}"))}}}",
-        _ => throw new InvalidOperationException("The value kind is unknown.")
-    };
+        var kind = (int)Kind;
+        if ((uint)kind >= (uint)Formatters.Length)
+        {
+            throw new InvalidOperationException("The value kind is unknown.");
+        }
+
+        return Formatters[kind](this);
+    }
 }

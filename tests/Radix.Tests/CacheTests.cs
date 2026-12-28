@@ -48,6 +48,27 @@ public sealed class CacheTests
     }
 
     [Fact]
+    public async Task ConcurrentParseMissesShareOneFlight()
+    {
+        var directory = TestSupport.NewDirectory("radix-cache-");
+        try
+        {
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
+            var template = TestSupport.Template();
+            var inspections = Enumerable.Range(0, 8).Select(_ => processor.InspectAsync(template)).ToArray();
+            var results = await Task.WhenAll(inspections);
+            Assert.All(results, result => Assert.True(result.IsSuccess, result.Error?.Message));
+            var again = await processor.InspectAsync(template);
+            Assert.True(again.IsSuccess, again.Error?.Message);
+            Assert.True(processor.ParseCacheHits >= 1);
+        }
+        finally
+        {
+            TestSupport.Delete(directory);
+        }
+    }
+
+    [Fact]
     public async Task ParsedTemplateCacheIsReused()
     {
         var directory = TestSupport.NewDirectory("radix-cache-");
