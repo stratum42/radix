@@ -8,6 +8,9 @@ type TemplateEngine =
     /// <summary>Parses a UTF-8 template.</summary>
     static member Parse(source: byte array, maxNestingDepth: int) = Parser.Parse(source, maxNestingDepth)
 
+    /// <summary>Returns the UTF-8 byte offset of the first real \begin{document}, or -1.</summary>
+    static member FindDocumentBegin(source: byte array) = Parser.FindDocumentBegin(source)
+
     /// <summary>Returns the schema of a parsed template.</summary>
     static member Inspect(template: ParsedTemplate) = template.Schema
 

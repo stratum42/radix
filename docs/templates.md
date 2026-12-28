@@ -1,6 +1,6 @@
 # Template syntax
 
-Radix recognizes commands whose names begin with `radix`. Commands inside LaTeX comments are left unchanged.
+Radix recognizes commands whose names begin with `radix`. Commands inside LaTeX comments, `\verb` spans, and `verbatim` environments are left unchanged.
 
 ## Values
 
@@ -61,7 +61,7 @@ Every inserted value is escaped once:
 
 A single line break becomes a space. Two or more consecutive line breaks become `\par`. Control characters other than tab and line breaks are rejected. Inserted text is not parsed again, so a value cannot introduce a Radix command or a TeX command.
 
-Compilation diagnostics include the original template line when the TeX log identifies a generated line. Lines inserted for language setup map to the template's `\begin{document}` line.
+Compilation diagnostics include the original template line and column when the TeX log identifies a generated line. Lines inserted for language setup map to the template's `\begin{document}` line.
 
 ## Languages
 

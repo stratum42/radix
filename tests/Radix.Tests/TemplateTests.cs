@@ -75,4 +75,69 @@ public sealed class TemplateTests
         Assert.Contains("yes", filled);
         Assert.DoesNotContain("no", filled);
     }
+
+    [Fact]
+    public void MarkersInsideCommentsAreIgnored()
+    {
+        var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes("""
+            \begin{document}
+            % \radix{hidden}
+            % \radixunknown{x}
+            \radix{title}
+            \end{document}
+            """), 8);
+        Assert.Contains(parsed.Schema.Placeholders, field => field.Name == "title");
+        Assert.DoesNotContain(parsed.Schema.Placeholders, field => field.Name == "hidden");
+    }
+
+    [Fact]
+    public void MarkersInsideVerbAreIgnored()
+    {
+        var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes(@"\begin{document}\verb|\radix{hidden}|\radix{title}\end{document}"), 8);
+        Assert.Contains(parsed.Schema.Placeholders, field => field.Name == "title");
+        Assert.DoesNotContain(parsed.Schema.Placeholders, field => field.Name == "hidden");
+    }
+
+    [Fact]
+    public void MarkersInsideVerbatimAreIgnored()
+    {
+        var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes("""
+            \begin{document}
+            \begin{verbatim}
+            \radix{hidden}
+            \radixunknown{x}
+            \end{verbatim}
+            \radix{title}
+            \end{document}
+            """), 8);
+        Assert.Contains(parsed.Schema.Placeholders, field => field.Name == "title");
+        Assert.DoesNotContain(parsed.Schema.Placeholders, field => field.Name == "hidden");
+    }
+
+    [Fact]
+    public void MalformedMarkerReportsLocation()
+    {
+        var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Parse(Encoding.UTF8.GetBytes("Hello\n\\radix{"), 8));
+        Assert.Equal(RadixErrorCode.TemplateParse, error.Error.Code);
+        Assert.NotNull(error.Error.Location);
+        Assert.Equal(2, error.Error.Location.Value.Line);
+    }
+
+    [Fact]
+    public void DocumentBeginIgnoresCommentsAndVerbatim()
+    {
+        var source = Encoding.UTF8.GetBytes("""
+            % \begin{document}
+            \begin{verbatim}
+            \begin{document}
+            \end{verbatim}
+            \begin{document}
+            body
+            \end{document}
+            """);
+        var offset = TemplateEngine.FindDocumentBegin(source);
+        Assert.True(offset > 0);
+        Assert.Equal("\\begin{document}", Encoding.UTF8.GetString(source, offset, "\\begin{document}".Length));
+        Assert.Equal(source.AsSpan().LastIndexOf("\\begin{document}"u8), offset);
+    }
 }

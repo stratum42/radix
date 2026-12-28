@@ -67,7 +67,9 @@ static void FuzzTemplate(Random random)
         @"\begin{document}\radix{title}\end{document}",
         @"\begin{document}\radixrepeat{items}{item}\radix{item}\radixendrepeat\end{document}",
         @"\begin{document}\radixif{flag}yes\radixelse no\radixendif\end{document}",
-        @"\begin{document}\radixdeclare{title}{type=text,max=12}\radix{title}\end{document}"
+        @"\begin{document}\radixdeclare{title}{type=text,max=12}\radix{title}\end{document}",
+        @"\begin{document}% \radix{hidden}" + "\n" + @"\verb|\radix{hidden}|\radix{title}\end{document}",
+        @"\begin{document}\begin{verbatim}\radix{hidden}\end{verbatim}\radix{title}\end{document}"
     };
     var source = templates[random.Next(templates.Length)];
     if (random.Next(4) == 0)

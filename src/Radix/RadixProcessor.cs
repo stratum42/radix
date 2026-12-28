@@ -20,9 +20,13 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private int _disposed;
     private int _pdfCacheHits;
+    private int _parseCacheHits;
 
     /// <summary>Gets the number of compilations served from the durable PDF cache.</summary>
     internal int PdfCacheHits => Volatile.Read(ref _pdfCacheHits);
+
+    /// <summary>Gets the number of parsed templates served from the in-memory or durable parse cache.</summary>
+    internal int ParseCacheHits => Volatile.Read(ref _parseCacheHits);
 
     private RadixProcessor(RadixConfiguration options, DurableStore store)
     {
@@ -58,11 +62,11 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the operation.</param>
     public Task<RadixResult<TemplateSchema>> InspectAsync(RadixTemplate template, CancellationToken cancellationToken = default)
     {
-        return ExecuteAsync(() =>
+        return ExecuteAsync(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var parsed = ParseTemplate(template);
-            return Task.FromResult(parsed.Schema);
+            var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
+            return parsed.Schema;
         });
     }
 
@@ -72,10 +76,10 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the operation.</param>
     public Task<RadixResult<byte[]>> FillAsync(RadixTemplate template, IReadOnlyDictionary<string, RadixValue> values, CancellationToken cancellationToken = default)
     {
-        return ExecuteAsync(() =>
+        return ExecuteAsync(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var parsed = ParseTemplate(template);
+            var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
             var filled = TemplateEngine.Fill(
                 parsed,
                 values,
@@ -83,7 +87,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
                 _options.Limits.MaxExpandedBytes,
                 _options.Limits.MaxFieldBytes,
                 _options.Limits.MaxIterations);
-            return Task.FromResult(filled.Source);
+            return filled.Source;
         });
     }
 

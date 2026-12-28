@@ -43,7 +43,7 @@ public sealed partial class RadixProcessor
         return compiled.Pdf;
     }
 
-    private ParsedTemplate ParseTemplate(RadixTemplate template)
+    private async Task<ParsedTemplate> ParseTemplateAsync(RadixTemplate template, CancellationToken cancellationToken)
     {
         if (template.Source.Length > _options.Limits.MaxTemplateBytes)
         {
@@ -51,26 +51,33 @@ public sealed partial class RadixProcessor
         }
 
         var hash = Convert.ToHexString(SHA256.HashData(template.Source.Span));
-        return _parsedCache.GetOrAdd(hash, _ =>
+        if (_parsedCache.TryGetValue(hash, out var cached))
         {
-            var cacheKey = "cache/parse/" + hash;
-            if (_store.TryGet(cacheKey, out var stored))
-            {
-                try
-                {
-                    return TemplateCodec.Decode(stored);
-                }
-                catch (RadixFailureException)
-                {
-                    // A damaged cache entry is ignored and the template is parsed again.
-                }
-            }
+            Interlocked.Increment(ref _parseCacheHits);
+            return cached;
+        }
 
-            var parsed = TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth);
-            _store.EvictCacheAsync(parsed.Source.Length, CancellationToken.None).GetAwaiter().GetResult();
-            _store.PutAsync(cacheKey, TemplateCodec.Encode(parsed), CancellationToken.None).GetAwaiter().GetResult();
-            return parsed;
-        });
+        var cacheKey = "cache/parse/" + hash;
+        var stored = await _store.TryGetAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+        if (stored.Found)
+        {
+            try
+            {
+                var decoded = TemplateCodec.Decode(stored.Value);
+                _parsedCache.TryAdd(hash, decoded);
+                Interlocked.Increment(ref _parseCacheHits);
+                return decoded;
+            }
+            catch (RadixFailureException)
+            {
+                // A damaged cache entry is ignored and the template is parsed again.
+            }
+        }
+
+        var parsed = TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth);
+        await _store.EvictCacheAsync(parsed.Source.Length, cancellationToken).ConfigureAwait(false);
+        await _store.PutAsync(cacheKey, TemplateCodec.Encode(parsed), cancellationToken).ConfigureAwait(false);
+        return _parsedCache.GetOrAdd(hash, parsed);
     }
 
     private static string CompilationCacheKey(string prefix, byte[] source, RadixTemplate template, JobRecord record)

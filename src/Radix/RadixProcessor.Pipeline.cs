@@ -97,7 +97,7 @@ public sealed partial class RadixProcessor
     private async Task ParseAsync(JobRecord record, CancellationToken cancellationToken)
     {
         var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
-        var parsed = ParseTemplate(template);
+        var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
         record.Languages = parsed.Languages.ToList();
         if (!record.Languages.Contains(record.DefaultLanguage, StringComparer.Ordinal))
         {
@@ -113,7 +113,7 @@ public sealed partial class RadixProcessor
     private async Task FillAsync(JobRecord record, CancellationToken cancellationToken)
     {
         var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
-        var parsed = ParseTemplate(template);
+        var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
         var values = ValueCodec.Decode(_store.GetBlob(record.ValuesBlob));
         var filled = TemplateEngine.Fill(
             parsed,
@@ -125,7 +125,7 @@ public sealed partial class RadixProcessor
         var languages = new List<string> { record.DefaultLanguage };
         languages.AddRange(parsed.Schema.Placeholders.Select(field => field.Language).Where(language => language is not null)!);
 
-        // The line map lets a later compilation error name the original template line.
+        // The line map lets a later compilation error name the original template line and column.
         var injected = SourceInjector.InjectLanguages(filled.Source, filled.LineMap, record.DefaultLanguage, languages!);
         record.FilledBlob = await _store.PutBlobAsync(injected.Source, cancellationToken).ConfigureAwait(false);
         record.MapBlob = await _store.PutBlobAsync(LineMapCodec.Encode(injected.LineMap), cancellationToken).ConfigureAwait(false);

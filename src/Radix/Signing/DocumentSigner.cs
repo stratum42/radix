@@ -72,7 +72,7 @@ internal static class DocumentSigner
         {
             if (options.DetachedSignature is { } detached)
             {
-                return VerifyDetached(pdf, detached.ToArray());
+                return VerifyDetached(pdf, detached.ToArray(), options);
             }
 
             var validation = new SignatureValidationOptions
@@ -167,8 +167,7 @@ internal static class DocumentSigner
 
         if (options.Pkcs12 is { } pkcs12)
         {
-            var certificate = X509CertificateLoader.LoadPkcs12(pkcs12.Span, options.Pkcs12Password, X509KeyStorageFlags.EphemeralKeySet);
-            return new CertificateRadixSigner(certificate, []);
+            return LoadPkcs12Signer(pkcs12, options.Pkcs12Password);
         }
 
         throw new RadixFailureException(RadixErrorCode.Signing, "No signing certificate or signer was supplied.");
@@ -192,19 +191,106 @@ internal static class DocumentSigner
         return cms.Encode();
     }
 
-    private static VerificationResult VerifyDetached(byte[] pdf, byte[] signature)
+    private static IRadixSigner LoadPkcs12Signer(ReadOnlyMemory<byte> pkcs12, string? password)
+    {
+        var certificates = X509CertificateLoader.LoadPkcs12Collection(pkcs12.Span, password, X509KeyStorageFlags.EphemeralKeySet);
+        X509Certificate2? leaf = null;
+        var chain = new List<X509Certificate2>();
+        foreach (var certificate in certificates)
+        {
+            if (leaf is null && certificate.HasPrivateKey)
+            {
+                leaf = certificate;
+            }
+            else
+            {
+                chain.Add(certificate);
+            }
+        }
+
+        if (leaf is null)
+        {
+            throw new RadixFailureException(RadixErrorCode.Signing, "The PKCS#12 payload does not contain a certificate with a private key.");
+        }
+
+        return new CertificateRadixSigner(leaf, chain);
+    }
+
+    private static VerificationResult VerifyDetached(byte[] pdf, byte[] signature, VerificationOptions options)
     {
         var cms = new SignedCms(new ContentInfo(pdf), detached: true);
         cms.Decode(signature);
         try
         {
             cms.CheckSignature(verifySignatureOnly: true);
-            var certificate = cms.SignerInfos[0].Certificate;
-            return new VerificationResult(true, true, null, certificate?.GetNameInfo(X509NameType.SimpleName, false), "The detached signature is valid.");
         }
         catch (CryptographicException)
         {
             return new VerificationResult(false, false, null, null, "The detached signature is not valid.");
+        }
+
+        var certificate = cms.SignerInfos[0].Certificate;
+        var signerName = certificate?.GetNameInfo(X509NameType.SimpleName, false);
+        if (!ShouldCheckChain(options))
+        {
+            return new VerificationResult(true, true, null, signerName, "The detached signature is valid.");
+        }
+
+        if (certificate is null)
+        {
+            return new VerificationResult(false, true, false, null, "The detached signature has no certificate.");
+        }
+
+        var trusted = IsTrusted(certificate, cms.Certificates, options);
+        return new VerificationResult(
+            trusted,
+            true,
+            trusted,
+            signerName,
+            trusted ? "The detached signature is valid." : "The detached signature certificate is not trusted.");
+    }
+
+    private static bool ShouldCheckChain(VerificationOptions options) =>
+        options.CheckCertificateChain && (options.UseSystemTrustStore || options.TrustedRoots is not null);
+
+    private static bool IsTrusted(X509Certificate2 certificate, X509Certificate2Collection extras, VerificationOptions options)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+
+        if (!options.UseSystemTrustStore || options.TrustedRoots is not null)
+        {
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            if (options.UseSystemTrustStore)
+            {
+                AddSystemRoots(chain.ChainPolicy.CustomTrustStore);
+            }
+
+            if (options.TrustedRoots is not null)
+            {
+                foreach (var root in options.TrustedRoots)
+                {
+                    chain.ChainPolicy.CustomTrustStore.Add(root);
+                }
+            }
+        }
+
+        foreach (var extra in extras)
+        {
+            chain.ChainPolicy.ExtraStore.Add(extra);
+        }
+
+        return chain.Build(certificate);
+    }
+
+    private static void AddSystemRoots(X509Certificate2Collection roots)
+    {
+        foreach (var location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+        {
+            using var store = new X509Store(StoreName.Root, location);
+            store.Open(OpenFlags.ReadOnly);
+            roots.AddRange(store.Certificates);
         }
     }
 }

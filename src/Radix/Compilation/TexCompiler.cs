@@ -40,7 +40,7 @@ internal sealed class TexCompiler
         IReadOnlyDictionary<string, byte[]> assets,
         IReadOnlyList<string> languages,
         CompilationOptions options,
-        ReadOnlyMemory<int> lineMap,
+        ReadOnlyMemory<SourceLocation> lineMap,
         IReadOnlyDictionary<string, byte[]>? auxiliary,
         CancellationToken cancellationToken)
     {
@@ -128,7 +128,7 @@ internal sealed class TexCompiler
         }
     }
 
-    private async Task<(string Output, string Log)> RunAsync(string executable, string workDirectory, CompilationOptions options, ReadOnlyMemory<int> lineMap, CancellationToken cancellationToken)
+    private async Task<(string Output, string Log)> RunAsync(string executable, string workDirectory, CompilationOptions options, ReadOnlyMemory<SourceLocation> lineMap, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(options.Timeout);

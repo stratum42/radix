@@ -10,7 +10,7 @@ internal static class SourceInjector
 
     internal static InjectedSource InjectLanguages(
         ReadOnlySpan<byte> source,
-        ReadOnlySpan<int> lineMap,
+        ReadOnlySpan<SourceLocation> lineMap,
         string defaultLanguage,
         IReadOnlyList<string> fieldLanguages)
     {
@@ -21,20 +21,21 @@ internal static class SourceInjector
             Add(languages, language);
         }
 
-        var text = Utf8.GetString(source);
-        var setup = BuildSetup(languages);
-        var marker = "\\begin{document}";
-        var index = text.IndexOf(marker, StringComparison.Ordinal);
+        var bytes = source.ToArray();
+        var index = TemplateEngine.FindDocumentBegin(bytes);
         if (index < 0)
         {
             throw new RadixFailureException(RadixErrorCode.Compilation, "The template does not contain \\begin{document}.");
         }
 
-        var injected = text.Insert(index, setup);
-        return new InjectedSource(Utf8.GetBytes(injected), SpliceMap(lineMap, text, index, setup));
+        var text = Utf8.GetString(bytes);
+        var setup = BuildSetup(languages);
+        var insertIndex = Utf8.GetCharCount(bytes.AsSpan(0, index));
+        var injected = text.Insert(insertIndex, setup);
+        return new InjectedSource(Utf8.GetBytes(injected), SpliceMap(lineMap, text, insertIndex, setup));
     }
 
-    private static int[] SpliceMap(ReadOnlySpan<int> lineMap, string text, int insertIndex, string setup)
+    private static SourceLocation[] SpliceMap(ReadOnlySpan<SourceLocation> lineMap, string text, int insertIndex, string setup)
     {
         var insertLine = 1;
         for (var i = 0; i < insertIndex; i++)
@@ -45,7 +46,7 @@ internal static class SourceInjector
             }
         }
 
-        var origin = insertLine - 1 < lineMap.Length ? lineMap[insertLine - 1] : 0;
+        var origin = insertLine - 1 < lineMap.Length ? lineMap[insertLine - 1] : new SourceLocation(0, 1, 0);
         var setupLines = 0;
         foreach (var character in setup)
         {
@@ -55,7 +56,7 @@ internal static class SourceInjector
             }
         }
 
-        var map = new int[lineMap.Length + setupLines];
+        var map = new SourceLocation[lineMap.Length + setupLines];
         var written = 0;
         for (var line = 0; line < insertLine - 1 && line < lineMap.Length; line++)
         {

@@ -146,12 +146,12 @@ module Expand =
                 fail RadixErrorCode.InvalidValue $"The field '{pair.Key}' is not declared by the template." pair.Key (SourceLocation(1, 1, 0))
 
         let output = StringBuilder()
-        let lineMap = ResizeArray<int>()
+        let lineMap = ResizeArray<SourceLocation>()
         let mutable atLineStart = true
         let mutable iterations = 0
         let mutable expandedBytes = 0
 
-        let append (text: string) (originLine: int) =
+        let append (text: string) (origin: SourceLocation) =
             let bytes = utf8.GetByteCount text
             expandedBytes <- expandedBytes + bytes
             if expandedBytes > maxExpandedBytes then
@@ -159,32 +159,36 @@ module Expand =
 
             for character in text do
                 if atLineStart then
-                    lineMap.Add originLine
+                    lineMap.Add origin
                     atLineStart <- false
 
                 output.Append character |> ignore
                 if character = '\n' then
                     atLineStart <- true
 
-        let appendLiteral (text: string) (startLine: int) =
-            let mutable line = startLine
+        let appendLiteral (text: string) (location: SourceLocation) =
+            let mutable line = location.Line
+            let mutable column = location.Column
             let mutable index = 0
             while index < text.Length do
                 let start = index
+                let startColumn = column
                 while index < text.Length && text[index] <> '\n' do
                     index <- index + 1
+                    column <- column + 1
 
                 if index < text.Length then
-                    append (text.Substring(start, index - start + 1)) line
+                    append (text.Substring(start, index - start + 1)) (SourceLocation(line, startColumn, 0))
                     line <- line + 1
+                    column <- 1
                     index <- index + 1
                 else if index > start then
-                    append (text.Substring(start, index - start)) line
+                    append (text.Substring(start, index - start)) (SourceLocation(line, startColumn, 0))
 
         let rec render nodes scopes =
             for node in nodes do
                 match node with
-                | Literal(text, location) -> appendLiteral (utf8.GetString text) location.Line
+                | Literal(text, location) -> appendLiteral (utf8.GetString text) location
                 | Field(name, location) ->
                     match resolve values scopes name with
                     | None ->
@@ -210,10 +214,10 @@ module Expand =
                             match declarations.TryGetValue name with
                             | true, declaration -> Some declaration
                             | _ -> None
-                        append (formatValue value declaration defaultLanguage name location maxFieldBytes) location.Line
+                        append (formatValue value declaration defaultLanguage name location maxFieldBytes) location
                 | Index(alias, location) ->
                     match scopes |> List.tryFind (fun scope -> scope.Alias = alias) with
-                    | Some scope -> append (scope.Index.ToString(CultureInfo.InvariantCulture)) location.Line
+                    | Some scope -> append (scope.Index.ToString(CultureInfo.InvariantCulture)) location
                     | None -> fail RadixErrorCode.TemplateParse $"The index alias '{alias}' is not in scope." alias location
                 | Repeat(collection, alias, body, location) ->
                     match resolve values scopes collection with
@@ -236,7 +240,7 @@ module Expand =
 
         render template.Nodes []
         if output.Length > 0 && lineMap.Count = 0 then
-            lineMap.Add 1
+            lineMap.Add(SourceLocation(1, 1, 0))
 
         { Source = utf8.GetBytes(output.ToString())
           LineMap = lineMap.ToArray() }

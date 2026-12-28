@@ -6,12 +6,12 @@ Radix is a stateful processor. A `RadixProcessor` is opened with one `RadixConfi
 
 1. A submitted job is written to ZoneTree before the caller receives its identifier.
 2. Parse workers extract the template schema.
-3. Fill workers validate values, escape them, inject Babel language setup, and store a map from each generated line to the original template line.
+3. Fill workers validate values, escape them, inject Babel language setup, and store a map from each generated line to the original template line and column.
 4. Compile workers run XeLaTeX in a private temporary directory. Compilation errors are mapped back to the template through that source map. Repeated fills reuse a cached PDF when the filled source, assets, engine, TeX directory, and languages are unchanged, and they restore auxiliary files from the previous compilation of the same template.
 5. Sign workers apply a PAdES signature and store the result.
 6. The signed PDF remains stored until the caller acknowledges the job.
 
-Each stage uses an explicitly configured number of dedicated threads and a bounded queue. Field and batch work is divided into contiguous ranges. Compilation concurrency is limited separately from the worker count.
+Each stage uses an explicitly configured number of dedicated threads and a bounded queue. Compilation concurrency is limited separately from the worker count.
 
 ## Storage
 
@@ -28,7 +28,7 @@ Parse errors, missing values, and compilation errors fail the job immediately. T
 ## Source layout
 
 - `src/Radix.Runtime` contains UTF-8 scanning, limits, worker scheduling, and durable storage.
-- `src/Radix.Templates` contains template parsing, expansion, language metadata, and the parsed-template codec.
+- `src/Radix.Templates` contains the FParsec template grammar, expansion, language metadata, and the parsed-template codec.
 - `src/Radix` contains the public processor, compilation, and signing.
 - `RadixProcessor` is split by responsibility: public operations, pipeline stages, cache reuse, signing registration, and job storage.
 

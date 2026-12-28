@@ -3,6 +3,7 @@ namespace Radix.Templates
 open System
 open System.Collections.Generic
 open System.Text
+open FParsec
 open Radix
 open Radix.Runtime.Text
 
@@ -10,96 +11,94 @@ open Radix.Runtime.Text
 module Parser =
     let private utf8 = UTF8Encoding(false, true)
 
+    type private Stop =
+        | RepeatClose
+        | IfClose
+
+    type private State =
+        { Text: string
+          Fields: Dictionary<string, PlaceholderSchema>
+          Locals: string list
+          MaxDepth: int }
+
+    type private Parser<'Result> = Parser<'Result, State>
+
     let private fail location message =
         raise (RadixFailureException(RadixError(RadixErrorCode.TemplateParse, message, Location = Nullable location)))
 
-    let private isLetter (value: byte) =
-        (value >= byte 'A' && value <= byte 'Z') || (value >= byte 'a' && value <= byte 'z')
+    let private isLetter value = Char.IsAsciiLetter value
 
-    let private isNameStart (value: byte) = isLetter value
+    let private isNameStart value = isLetter value
 
-    let private isNamePart (value: byte) =
-        isLetter value || (value >= byte '0' && value <= byte '9') || value = byte '_' || value = byte '-'
+    let private isNamePart value =
+        isLetter value || Char.IsAsciiDigit value || value = '_' || value = '-'
 
-    type private Cursor(source: byte array) =
-        let mutable offset = 0
+    let private locate (text: string) (index: int) =
         let mutable line = 1
         let mutable column = 1
-
-        member _.Offset = offset
-        member _.Length = source.Length
-        member _.Source = source
-        member _.Location = SourceLocation(line, column, offset)
-
-        member _.Peek(distance: int) =
-            let index = offset + distance
-            if index < source.Length then source[index] else 0uy
-
-        member _.Advance() =
-            if offset < source.Length then
-                let value = source[offset]
-                offset <- offset + 1
-                if value = byte '\n' then
-                    line <- line + 1
-                    column <- 1
-                else
-                    column <- column + 1
-
-        member this.SkipWhitespace() =
-            while offset < source.Length && (source[offset] = byte ' ' || source[offset] = byte '\t' || source[offset] = byte '\r' || source[offset] = byte '\n') do
-                this.Advance()
-
-    let private readGroup (cursor: Cursor) =
-        cursor.SkipWhitespace()
-        if cursor.Offset >= cursor.Length || cursor.Peek 0 <> byte '{' then
-            fail cursor.Location "A Radix command requires a braced argument."
-
-        let start = cursor.Location
-        cursor.Advance()
-        let content = ResizeArray<byte>()
-        let mutable depth = 1
-        while depth > 0 do
-            if cursor.Offset >= cursor.Length then
-                fail start "A Radix argument is not closed."
-
-            let value = cursor.Peek 0
-            if value = byte '\\' && cursor.Offset + 1 < cursor.Length then
-                content.Add value
-                cursor.Advance()
-                content.Add(cursor.Peek 0)
-                cursor.Advance()
-            elif value = byte '{' then
-                depth <- depth + 1
-                content.Add value
-                cursor.Advance()
-            elif value = byte '}' then
-                depth <- depth - 1
-                if depth > 0 then
-                    content.Add value
-                cursor.Advance()
+        let mutable cursor = 0
+        let limit = min index text.Length
+        while cursor < limit do
+            if text[cursor] = '\n' then
+                line <- line + 1
+                column <- 1
             else
-                content.Add value
-                cursor.Advance()
+                column <- column + 1
+            cursor <- cursor + 1
 
-        try
-            utf8.GetString(content.ToArray()).Trim()
-        with :? DecoderFallbackException ->
-            fail start "A Radix argument is not valid UTF-8."
+        SourceLocation(line, column, utf8.GetByteCount(text.AsSpan(0, limit)))
+
+    let private currentLocation : Parser<SourceLocation> =
+        getUserState >>= fun state ->
+        getPosition |>> fun position -> locate state.Text (int position.Index)
+
+    let private commandName = many1Satisfy Char.IsAsciiLetter
+
+    let private readBraced : Parser<string> =
+        fun stream ->
+            stream.SkipWhitespace() |> ignore
+            if stream.IsEndOfStream || stream.Peek() <> '{' then
+                Reply(FatalError, messageError "A Radix command requires a braced argument.")
+            else
+                stream.Skip()
+                let content = StringBuilder()
+                let mutable depth = 1
+                let mutable closed = true
+                while depth > 0 && closed do
+                    if stream.IsEndOfStream then
+                        closed <- false
+                    else
+                        let value = stream.Read()
+                        if value = '\\' && not stream.IsEndOfStream then
+                            content.Append(value).Append(stream.Read()) |> ignore
+                        elif value = '{' then
+                            depth <- depth + 1
+                            content.Append(value) |> ignore
+                        elif value = '}' then
+                            depth <- depth - 1
+                            if depth > 0 then
+                                content.Append(value) |> ignore
+                        else
+                            content.Append(value) |> ignore
+
+                if closed then
+                    Reply(content.ToString().Trim())
+                else
+                    Reply(FatalError, messageError "A Radix argument is not closed.")
 
     let private validateName location (name: string) =
         if String.IsNullOrEmpty name then
             fail location "A field name cannot be empty."
 
-        let bytes = Encoding.ASCII.GetBytes name
-        if bytes.Length <> name.Length || not (isNameStart bytes[0]) then
+        if not (isNameStart name[0]) then
             fail location $"The field name '{name}' is invalid."
 
         let mutable index = 1
         let mutable expectStart = false
-        while index < bytes.Length do
-            let value = bytes[index]
-            if value = byte '.' then
-                if expectStart || index = bytes.Length - 1 then
+        while index < name.Length do
+            let value = name[index]
+            if value = '.' then
+                if expectStart || index = name.Length - 1 then
                     fail location $"The field name '{name}' is invalid."
                 expectStart <- true
             elif expectStart then
@@ -183,167 +182,345 @@ module Parser =
 
     let private noteUse (fields: Dictionary<string, PlaceholderSchema>) (locals: string list) (name: string) location =
         let root = name.Split('.').[0]
-        if List.contains root locals then
-            ()
-        else
+        if not (List.contains root locals) then
             match fields.TryGetValue name with
             | true, _ -> ()
             | _ -> fields[name] <- PlaceholderSchema(name, Nullable(), Nullable(), null, true, location)
 
-    let rec private parseNodes (cursor: Cursor) (fields: Dictionary<string, PlaceholderSchema>) (locals: string list) depth maxDepth stop =
-        if depth > maxDepth then
-            fail cursor.Location "The template exceeds the maximum nesting depth."
+    let private skipCount (stream: CharStream<State>) count =
+        for _ in 1..count do
+            stream.Skip()
 
-        let nodes = ResizeArray<TemplateNode>()
-        let literal = ResizeArray<byte>()
-        let mutable literalStart = cursor.Location
+    let private readName (text: string) start =
+        let mutable nameEnd = start
+        while nameEnd < text.Length && isLetter text[nameEnd] do
+            nameEnd <- nameEnd + 1
+        if nameEnd > start then text.Substring(start, nameEnd - start) else ""
 
-        let flush () =
-            if literal.Count > 0 then
-                nodes.Add(Literal(literal.ToArray(), literalStart))
-                literal.Clear()
+    let private consumeVerbatim (stream: CharStream<State>) (environment: string) start =
+        let text = stream.UserState.Text
+        let closing = "\\end{" + environment + "}"
+        let closeAt = text.IndexOf(closing, int stream.Index, StringComparison.Ordinal)
+        if closeAt < 0 then
+            let consumed = text.Substring(start)
+            stream.Seek(int64 text.Length)
+            consumed
+        else
+            let finish = closeAt + closing.Length
+            stream.Seek(int64 finish)
+            text.Substring(start, finish - start)
 
-        let mutable finished = false
-        let mutable stopCommand = None
-        while not finished && cursor.Offset < cursor.Length do
-            let value = cursor.Peek 0
-            if value = byte '%' then
-                if literal.Count = 0 then
-                    literalStart <- cursor.Location
-                while cursor.Offset < cursor.Length && cursor.Peek 0 <> byte '\n' do
-                    literal.Add(cursor.Peek 0)
-                    cursor.Advance()
-            elif value = byte '\\' then
-                let commandStart = cursor.Location
-                let mutable backslashes = 0
-                let mutable scan = cursor.Offset
-                while scan < cursor.Length && cursor.Source[scan] = byte '\\' do
-                    backslashes <- backslashes + 1
-                    scan <- scan + 1
+    let private consumeVerb (stream: CharStream<State>) star =
+        if star then
+            stream.Skip()
 
-                if backslashes % 2 = 0 then
-                    if literal.Count = 0 then
-                        literalStart <- commandStart
-                    for _ in 1..backslashes do
-                        literal.Add(byte '\\')
-                        cursor.Advance()
-                else
-                    let mutable nameEnd = scan
-                    while nameEnd < cursor.Length && isLetter cursor.Source[nameEnd] do
-                        nameEnd <- nameEnd + 1
+        if stream.IsEndOfStream || stream.Peek() = '\n' || stream.Peek() = '\r' then
+            "\\verb" + if star then "*" else ""
+        else
+            let delimiter = stream.Read()
+            let builder = StringBuilder()
+            builder.Append("\\verb") |> ignore
+            if star then builder.Append('*') |> ignore
+            builder.Append(delimiter) |> ignore
+            let mutable closed = false
+            while not closed && not stream.IsEndOfStream do
+                let value = stream.Read()
+                builder.Append(value) |> ignore
+                if value = delimiter then
+                    closed <- true
+            builder.ToString()
 
-                    let command =
-                        if nameEnd > scan then
-                            Encoding.ASCII.GetString(cursor.Source, scan, nameEnd - scan)
-                        else
-                            ""
-
-                    if command.StartsWith("radix", StringComparison.Ordinal) then
-                        flush ()
-                        for _ in 1..backslashes do
-                            cursor.Advance()
-                        for _ in 1..command.Length do
-                            cursor.Advance()
-
-                        match command with
-                        | "radix" ->
-                            let name = validateName commandStart (readGroup cursor)
-                            noteUse fields locals name commandStart
-                            nodes.Add(Field(name, commandStart))
-                        | "radixdeclare" ->
-                            let name = validateName commandStart (readGroup cursor)
-                            let options = readGroup cursor
-                            let fieldType, maxLength, language, required = parseDeclaration commandStart options
-                            let declaration = PlaceholderSchema(name, fieldType, maxLength, language, required, commandStart)
-                            match fields.TryGetValue name with
-                            | true, existing -> fields[name] <- mergeDeclaration existing declaration
-                            | _ -> fields[name] <- declaration
-                        | "radixindex" ->
-                            let alias = validateName commandStart (readGroup cursor)
-                            nodes.Add(TemplateNode.Index(alias, commandStart))
-                        | "radixrepeat" ->
-                            let collection = validateName commandStart (readGroup cursor)
-                            let alias = validateName commandStart (readGroup cursor)
-                            noteUse fields locals collection commandStart
-                            let body, _ = parseNodes cursor fields (alias :: locals) (depth + 1) maxDepth (Some "radixendrepeat")
-                            nodes.Add(Repeat(collection, alias, body, commandStart))
-                        | "radixif" ->
-                            let condition = readGroup cursor
-                            let name, expected =
-                                let separator = condition.IndexOf '='
-                                if separator < 0 then
-                                    validateName commandStart condition, None
-                                else
-                                    validateName commandStart (condition.Substring(0, separator).Trim()), Some(condition.Substring(separator + 1).Trim())
-                            noteUse fields locals name commandStart
-                            let whenTrue, whenFalse, sawElse = parseConditional cursor fields locals (depth + 1) maxDepth
-                            if sawElse then
-                                nodes.Add(Conditional(name, expected, whenTrue, whenFalse, commandStart))
-                            else
-                                nodes.Add(Conditional(name, expected, whenTrue, [], commandStart))
-                        | "radixendrepeat" | "radixelse" | "radixendif" ->
-                            match stop with
-                            | Some expected when expected = command || (expected = "radixif" && (command = "radixelse" || command = "radixendif")) ->
-                                finished <- true
-                                stopCommand <- Some command
-                            | _ -> fail commandStart $"The command '\\{command}' has no matching opening command."
-                        | _ -> fail commandStart $"The command '\\{command}' is not a recognized Radix command."
-                    else
-                        if literal.Count = 0 then
-                            literalStart <- commandStart
-                        for _ in 1..backslashes do
-                            literal.Add(byte '\\')
-                            cursor.Advance()
-                        for _ in 1..command.Length do
-                            literal.Add(cursor.Peek 0)
-                            cursor.Advance()
+    let private literalAtom : Parser<string> =
+        fun stream ->
+            if stream.IsEndOfStream then
+                Reply(Error, messageError "end of template")
             else
-                if literal.Count = 0 then
-                    literalStart <- cursor.Location
-                let next = Utf8Scanner.IndexOfDelimiter(ReadOnlySpan<byte>(cursor.Source, cursor.Offset, cursor.Length - cursor.Offset))
-                let count = if next < 0 then cursor.Length - cursor.Offset else max next 1
-                for _ in 1..count do
-                    literal.Add(cursor.Peek 0)
-                    cursor.Advance()
+                let start = int stream.Index
+                let peek = stream.Peek()
+                if peek = '%' then
+                    let builder = StringBuilder()
+                    builder.Append(stream.Read()) |> ignore
+                    while not stream.IsEndOfStream && stream.Peek() <> '\n' do
+                        builder.Append(stream.Read()) |> ignore
+                    Reply(builder.ToString())
+                elif peek = '\\' then
+                    let text = stream.UserState.Text
+                    let mutable slashes = 0
+                    let mutable index = start
+                    while index < text.Length && text[index] = '\\' do
+                        slashes <- slashes + 1
+                        index <- index + 1
 
-        flush ()
-        if stop.IsSome && not finished then
-            fail cursor.Location $"The template is missing '\\{stop.Value}'."
+                    if slashes % 2 = 0 then
+                        skipCount stream slashes
+                        Reply(String('\\', slashes))
+                    else
+                        let name = readName text index
+                        if name.StartsWith("radix", StringComparison.Ordinal) then
+                            Reply(Error, messageError "radix marker")
+                        elif name = "verb" then
+                            skipCount stream (slashes + name.Length)
+                            let star = not stream.IsEndOfStream && stream.Peek() = '*'
+                            Reply(String('\\', slashes - 1) + consumeVerb stream star)
+                        elif name = "begin" then
+                            let afterName = index + name.Length
+                            let environment =
+                                if afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim*}".AsSpan(), StringComparison.Ordinal) then
+                                    Some "verbatim*"
+                                elif afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim}".AsSpan(), StringComparison.Ordinal) then
+                                    Some "verbatim"
+                                else
+                                    None
+                            match environment with
+                            | None ->
+                                skipCount stream (slashes + name.Length)
+                                Reply(String('\\', slashes) + name)
+                            | Some value ->
+                                skipCount stream (slashes + name.Length)
+                                let body = consumeVerbatim stream value (start + slashes - 1)
+                                Reply(String('\\', slashes - 1) + body)
+                        elif name.Length > 0 then
+                            skipCount stream (slashes + name.Length)
+                            Reply(String('\\', slashes) + name)
+                        elif index < text.Length then
+                            skipCount stream slashes
+                            let escaped = stream.Read()
+                            Reply(String('\\', slashes) + string escaped)
+                        else
+                            skipCount stream slashes
+                            Reply(String('\\', slashes))
+                else
+                    let builder = StringBuilder()
+                    while not stream.IsEndOfStream && stream.Peek() <> '%' && stream.Peek() <> '\\' do
+                        builder.Append(stream.Read()) |> ignore
+                    if builder.Length = 0 then
+                        Reply(Error, messageError "literal")
+                    else
+                        Reply(builder.ToString())
 
-        List.ofSeq nodes, stopCommand
+    let private literalRun : Parser<TemplateNode> =
+        currentLocation >>= fun location ->
+        many1 literalAtom |>> fun parts ->
+            Literal(utf8.GetBytes(String.concat "" parts), location)
 
-    and private parseConditional cursor fields locals depth maxDepth =
-        let body, marker = parseNodes cursor fields locals depth maxDepth (Some "radixif")
-        match marker with
-        | Some "radixendif" -> body, [], false
-        | Some "radixelse" ->
-            let otherwise, endMarker = parseNodes cursor fields locals depth maxDepth (Some "radixif")
-            if endMarker <> Some "radixendif" then
-                fail cursor.Location "A conditional is missing '\\radixendif'."
-            body, otherwise, true
-        | _ -> fail cursor.Location "A conditional is not closed."
+    let private radixCommand : Parser<string * SourceLocation> =
+        currentLocation >>= fun location ->
+        pchar '\\' >>. commandName >>= fun name ->
+            if name.StartsWith("radix", StringComparison.Ordinal) then
+                preturn (name, location)
+            else
+                pzero
 
-    /// <summary>Parses a template and returns its syntax tree and schema.</summary>
-    let Parse(source: byte array, maxDepth: int) =
+    let private stopName = function
+        | RepeatClose -> "radixendrepeat"
+        | IfClose -> "radixendif"
+
+    let private stopCommand stop : Parser<string> =
+        match stop with
+        | None -> pzero
+        | Some expected ->
+            attempt (
+                pchar '\\' >>. commandName >>= fun name ->
+                    match expected, name with
+                    | RepeatClose, "radixendrepeat" -> preturn name
+                    | IfClose, ("radixelse" | "radixendif") -> preturn name
+                    | _ -> pzero)
+
+    let private withLocals locals (parser: Parser<'Result>) : Parser<'Result> =
+        fun (stream: CharStream<State>) ->
+            let previous = stream.UserState
+            stream.UserState <- { previous with Locals = locals }
+            let reply = parser stream
+            stream.UserState <- previous
+            reply
+
+    let rec private parseNodes depth stop : Parser<TemplateNode list * string option> =
+        getUserState >>= fun state ->
+        if depth > state.MaxDepth then
+            currentLocation >>= fun location ->
+                fail location "The template exceeds the maximum nesting depth."
+                preturn ([], None)
+        else
+            let marker =
+                choice [
+                    literalRun |>> Some
+                    attempt (parseMarker depth)
+                ]
+
+            let content =
+                match stop with
+                | None -> marker
+                | Some _ -> notFollowedBy (stopCommand stop) >>. marker
+
+            many content >>= fun nodes ->
+                opt (stopCommand stop) >>= fun stopped ->
+                    match stop, stopped with
+                    | Some expected, None ->
+                        currentLocation >>= fun location ->
+                            fail location $"The template is missing '\\{stopName expected}'."
+                            preturn ([], None)
+                    | None, _ ->
+                        eof >>% (List.choose id nodes, None)
+                    | _, Some command ->
+                        preturn (List.choose id nodes, Some command)
+
+    and private parseMarker depth : Parser<TemplateNode option> =
+        radixCommand >>= fun (command, location) ->
+        getUserState >>= fun state ->
+        match command with
+        | "radix" ->
+            readBraced >>= fun raw ->
+            let name = validateName location raw
+            noteUse state.Fields state.Locals name location
+            preturn (Some(Field(name, location)))
+        | "radixdeclare" ->
+            readBraced >>= fun rawName ->
+            readBraced >>= fun options ->
+            let name = validateName location rawName
+            let fieldType, maxLength, language, required = parseDeclaration location options
+            let declaration = PlaceholderSchema(name, fieldType, maxLength, language, required, location)
+            match state.Fields.TryGetValue name with
+            | true, existing -> state.Fields[name] <- mergeDeclaration existing declaration
+            | _ -> state.Fields[name] <- declaration
+            preturn None
+        | "radixindex" ->
+            readBraced >>= fun raw ->
+            let alias = validateName location raw
+            preturn (Some(TemplateNode.Index(alias, location)))
+        | "radixrepeat" ->
+            readBraced >>= fun rawCollection ->
+            readBraced >>= fun rawAlias ->
+            let collection = validateName location rawCollection
+            let alias = validateName location rawAlias
+            noteUse state.Fields state.Locals collection location
+            withLocals (alias :: state.Locals) (parseNodes (depth + 1) (Some RepeatClose))
+            |>> fun (body, _) -> Some(Repeat(collection, alias, body, location))
+        | "radixif" ->
+            readBraced >>= fun condition ->
+            let name, expected =
+                let separator = condition.IndexOf '='
+                if separator < 0 then
+                    validateName location condition, None
+                else
+                    validateName location (condition.Substring(0, separator).Trim()), Some(condition.Substring(separator + 1).Trim())
+            noteUse state.Fields state.Locals name location
+            parseNodes (depth + 1) (Some IfClose) >>= fun (whenTrue, marker) ->
+                match marker with
+                | Some "radixendif" ->
+                    preturn (Some(TemplateNode.Conditional(name, expected, whenTrue, [], location)))
+                | Some "radixelse" ->
+                    parseNodes (depth + 1) (Some IfClose) >>= fun (whenFalse, endMarker) ->
+                        if endMarker <> Some "radixendif" then
+                            fail location "A conditional is missing '\\radixendif'."
+                        preturn (Some(TemplateNode.Conditional(name, expected, whenTrue, whenFalse, location)))
+                | _ ->
+                    fail location "A conditional is not closed."
+                    preturn None
+        | "radixendrepeat" | "radixelse" | "radixendif" ->
+            fail location $"The command '\\{command}' has no matching opening command."
+            preturn None
+        | _ ->
+            fail location $"The command '\\{command}' is not a recognized Radix command."
+            preturn None
+
+    let private document = parseNodes 0 None |>> fst
+
+    let private decode (source: byte array) =
         let invalid = Utf8Scanner.IndexOfInvalidUtf8(source.AsSpan())
         if invalid >= 0 then
             raise (RadixFailureException(RadixError(RadixErrorCode.TemplateInput, "The template is not valid UTF-8.", Location = Nullable(SourceLocation(1, 1, invalid)))))
+        utf8.GetString source
 
-        let cursor = Cursor source
-        let fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
-        let nodes, _ = parseNodes cursor fields [] 0 maxDepth None
-        let placeholders =
-            fields.Values
-            |> Seq.sortBy (fun field -> field.Name)
-            |> Seq.toArray
-            :> IReadOnlyList<PlaceholderSchema>
-        let languages =
-            fields.Values
-            |> Seq.choose (fun field -> match field.Language with null -> None | language -> Some language)
-            |> Seq.distinct
-            |> Seq.sort
-            |> Seq.toList
-        { Nodes = nodes
-          Schema = TemplateSchema(placeholders, languages)
-          Languages = languages
-          Source = source }
+    let private mergeLiterals nodes =
+        let rec merge remaining acc =
+            match remaining, acc with
+            | Literal(text, _) :: rest, Literal(previous, start) :: tail ->
+                let combined = Array.zeroCreate (previous.Length + text.Length)
+                Buffer.BlockCopy(previous, 0, combined, 0, previous.Length)
+                Buffer.BlockCopy(text, 0, combined, previous.Length, text.Length)
+                merge rest (Literal(combined, start) :: tail)
+            | node :: rest, _ -> merge rest (node :: acc)
+            | [], _ -> List.rev acc
+        merge nodes []
+
+    let private cleanMessage (message: string) =
+        if message.Contains("A Radix command requires a braced argument.", StringComparison.Ordinal) then
+            "A Radix command requires a braced argument."
+        elif message.Contains("A Radix argument is not closed.", StringComparison.Ordinal) then
+            "A Radix argument is not closed."
+        else
+            "The template could not be parsed."
+
+    /// <summary>Parses a template and returns its syntax tree and schema.</summary>
+    let Parse(source: byte array, maxDepth: int) =
+        let text = decode source
+        let state =
+            { Text = text
+              Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
+              Locals = []
+              MaxDepth = maxDepth }
+
+        match runParserOnString document state "template" text with
+        | Success(nodes, resultState, _) ->
+            let placeholders =
+                resultState.Fields.Values
+                |> Seq.sortBy (fun field -> field.Name)
+                |> Seq.toArray
+                :> IReadOnlyList<PlaceholderSchema>
+            let languages =
+                resultState.Fields.Values
+                |> Seq.choose (fun field -> match field.Language with null -> None | language -> Some language)
+                |> Seq.distinct
+                |> Seq.sort
+                |> Seq.toList
+            { Nodes = mergeLiterals nodes
+              Schema = TemplateSchema(placeholders, languages)
+              Languages = languages
+              Source = source }
+        | Failure(message, error, _) ->
+            fail (locate text (int error.Position.Index)) (cleanMessage message)
+
+    let private skipProtected : Parser<unit> =
+        fun stream ->
+            if stream.IsEndOfStream then
+                Reply(Error, messageError "end of template")
+            else
+                let peek = stream.Peek()
+                if peek = '%' || peek = '\\' then
+                    let start = int stream.Index
+                    let reply = literalAtom stream
+                    if reply.Status = Ok then
+                        // Keep \begin available so \begin{document} can still be recognized.
+                        if stream.UserState.Text.AsSpan(start).StartsWith("\\begin{document}".AsSpan(), StringComparison.Ordinal) then
+                            stream.Seek(int64 start)
+                            Reply(Error, messageError "document marker")
+                        else
+                            Reply(())
+                    else
+                        stream.Seek(int64 start)
+                        Reply(Error, messageError "protected")
+                else
+                    Reply(Error, messageError "plain")
+
+    let private documentBegin : Parser<int> =
+        let rec scan () =
+            getPosition >>= fun position ->
+            choice [
+                pstring "\\begin{document}" >>% int position.Index
+                skipProtected >>. scan ()
+                skipAnyChar >>. scan ()
+                eof >>% -1
+            ]
+        scan ()
+
+    /// <summary>Returns the UTF-8 byte offset of the first real \begin{document}, or -1.</summary>
+    let FindDocumentBegin(source: byte array) =
+        let text = decode source
+        let state =
+            { Text = text
+              Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
+              Locals = []
+              MaxDepth = 1 }
+        match runParserOnString documentBegin state "template" text with
+        | Success(index, _, _) when index >= 0 -> utf8.GetByteCount(text.AsSpan(0, index))
+        | _ -> -1
