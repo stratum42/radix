@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Radix/Radix.csproj" />
+    <ProjectReference Include="../../src/Radix.Runtime/Radix.Runtime.csproj" />
+    <ProjectReference Include="../../src/Radix.Templates/Radix.Templates.fsproj" />
+  </ItemGroup>
+</Project>

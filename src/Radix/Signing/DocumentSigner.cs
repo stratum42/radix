@@ -1,0 +1,241 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
+using MiPdf;
+using MiPdf.Objects;
+using MiPdf.Signatures;
+
+namespace Radix.Signing;
+
+/// <summary>Signs and verifies PDF documents.</summary>
+internal static class DocumentSigner
+{
+    internal static SignedDocument Sign(byte[] pdf, SigningOptions options, IRadixSigner signer)
+    {
+        try
+        {
+            var signatureOptions = new PdfSignatureOptions
+            {
+                Reason = options.Reason,
+                Location = options.Location,
+                TimestampOptional = false
+            };
+
+            if (options.Appearance is { } appearance)
+            {
+                signatureOptions.PageNumber = appearance.PageNumber;
+                signatureOptions.Rectangle = new PdfRectangle(
+                    appearance.X,
+                    appearance.Y,
+                    appearance.X + appearance.Width,
+                    appearance.Y + appearance.Height);
+            }
+
+            if (options.Profile is PadesProfile.BaselineT or PadesProfile.BaselineLT or PadesProfile.BaselineLTA)
+            {
+                signatureOptions.TimestampClient = options.TimestampClient
+                    ?? throw new RadixFailureException(RadixErrorCode.Signing, "The requested PAdES profile requires a timestamp client.");
+            }
+
+            var adapter = new ExternalSignerAdapter(signer);
+            var signed = PdfSigner.Sign(pdf, adapter, signatureOptions);
+
+            if (options.Profile is PadesProfile.BaselineLT or PadesProfile.BaselineLTA)
+            {
+                var ltv = new LtvOptions { RevocationSource = options.RevocationSource! };
+                signed = options.Profile == PadesProfile.BaselineLTA
+                    ? PdfLtv.MakeLta(signed, options.TimestampClient!, ltv).Pdf
+                    : PdfLtv.AddValidationData(signed, ltv).Pdf;
+            }
+
+            byte[]? detached = null;
+            if (options.Detached)
+            {
+                detached = CreateDetached(pdf, signer);
+            }
+
+            return new SignedDocument(signed, detached);
+        }
+        catch (RadixFailureException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is CryptographicException or InvalidOperationException or IOException)
+        {
+            throw new RadixFailureException(new RadixError(RadixErrorCode.Signing, "The PDF could not be signed.", IsTransient: exception is IOException));
+        }
+    }
+
+    internal static VerificationResult Verify(byte[] pdf, VerificationOptions options)
+    {
+        try
+        {
+            if (options.DetachedSignature is { } detached)
+            {
+                return VerifyDetached(pdf, detached.ToArray());
+            }
+
+            var validation = new SignatureValidationOptions
+            {
+                CheckCertificateChain = options.CheckCertificateChain && (options.UseSystemTrustStore || options.TrustedRoots is not null)
+            };
+            if (options.TrustedRoots is not null)
+            {
+                foreach (var root in options.TrustedRoots)
+                {
+                    validation.TrustedRoots.Add(root);
+                }
+            }
+
+            var results = PdfSignatureValidator.Validate(pdf, validation, password: null);
+            if (results.Count == 0)
+            {
+                return new VerificationResult(false, false, null, null, "The document contains no signatures.");
+            }
+
+            var result = results[^1];
+            var valid = result.IsIntegrityValid && result.CoversWholeDocument && !result.HasDisallowedChanges;
+            if (options.CheckCertificateChain && result.IsCertificateTrusted == false)
+            {
+                valid = false;
+            }
+
+            return new VerificationResult(
+                valid,
+                result.CoversWholeDocument,
+                result.IsCertificateTrusted,
+                result.SignerName,
+                valid ? "The signature is valid." : result.ToString());
+        }
+        catch (Exception exception) when (exception is not RadixFailureException)
+        {
+            throw new RadixFailureException(RadixErrorCode.Verification, "The PDF signature could not be verified.");
+        }
+    }
+
+    internal static void EnsureEmbeddedFonts(byte[] pdf)
+    {
+        using var document = PdfDocument.Open(pdf, password: null);
+        foreach (var page in document.Pages)
+        {
+            var fonts = page.Resources.GetDictionary(PdfName.Get("Font"));
+            if (fonts is null)
+            {
+                continue;
+            }
+
+            foreach (var key in fonts.Keys)
+            {
+                var font = fonts.GetDictionary(key);
+                if (font is null)
+                {
+                    continue;
+                }
+
+                var descriptor = font.GetDictionary(PdfName.Get("FontDescriptor"));
+                if (descriptor is null)
+                {
+                    var descendants = font.GetArray(PdfName.Get("DescendantFonts"));
+                    if (descendants is not null && descendants.Count > 0)
+                    {
+                        descriptor = descendants.GetDictionary(0)?.GetDictionary(PdfName.Get("FontDescriptor"));
+                    }
+                }
+
+                if (descriptor is null ||
+                    (!descriptor.ContainsKey(PdfName.Get("FontFile")) &&
+                     !descriptor.ContainsKey(PdfName.Get("FontFile2")) &&
+                     !descriptor.ContainsKey(PdfName.Get("FontFile3"))))
+                {
+                    throw new RadixFailureException(RadixErrorCode.FontUnavailable, "The compiled PDF contains a font that is not embedded.");
+                }
+            }
+        }
+    }
+
+    internal static IRadixSigner LoadSigner(SigningOptions options)
+    {
+        if (options.Signer is not null)
+        {
+            return options.Signer;
+        }
+
+        if (options.Certificate is not null)
+        {
+            return new CertificateRadixSigner(options.Certificate, []);
+        }
+
+        if (options.Pkcs12 is { } pkcs12)
+        {
+            var certificate = X509CertificateLoader.LoadPkcs12(pkcs12.Span, options.Pkcs12Password, X509KeyStorageFlags.EphemeralKeySet);
+            return new CertificateRadixSigner(certificate, []);
+        }
+
+        throw new RadixFailureException(RadixErrorCode.Signing, "No signing certificate or signer was supplied.");
+    }
+
+    private static byte[] CreateDetached(byte[] pdf, IRadixSigner signer)
+    {
+        var content = new ContentInfo(pdf);
+        var cms = new SignedCms(content, detached: true);
+        var cmsSigner = new CmsSigner(signer.Certificate)
+        {
+            IncludeOption = X509IncludeOption.EndCertOnly,
+            DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1")
+        };
+        foreach (var certificate in signer.CertificateChain)
+        {
+            cmsSigner.Certificates.Add(certificate);
+        }
+
+        cms.ComputeSignature(cmsSigner);
+        return cms.Encode();
+    }
+
+    private static VerificationResult VerifyDetached(byte[] pdf, byte[] signature)
+    {
+        var cms = new SignedCms(new ContentInfo(pdf), detached: true);
+        cms.Decode(signature);
+        try
+        {
+            cms.CheckSignature(verifySignatureOnly: true);
+            var certificate = cms.SignerInfos[0].Certificate;
+            return new VerificationResult(true, true, null, certificate?.GetNameInfo(X509NameType.SimpleName, false), "The detached signature is valid.");
+        }
+        catch (CryptographicException)
+        {
+            return new VerificationResult(false, false, null, null, "The detached signature is not valid.");
+        }
+    }
+}
+
+/// <summary>Signs with a certificate that contains a private key.</summary>
+internal sealed class CertificateRadixSigner : IRadixSigner
+{
+    internal CertificateRadixSigner(X509Certificate2 certificate, IReadOnlyList<X509Certificate2> chain)
+    {
+        Certificate = certificate;
+        CertificateChain = chain;
+    }
+
+    public X509Certificate2 Certificate { get; }
+
+    public IReadOnlyList<X509Certificate2> CertificateChain { get; }
+
+    public byte[] SignHash(byte[] hash, HashAlgorithmName hashAlgorithm)
+    {
+        using var rsa = Certificate.GetRSAPrivateKey();
+        if (rsa is not null)
+        {
+            return rsa.SignHash(hash, hashAlgorithm, RSASignaturePadding.Pkcs1);
+        }
+
+        using var ecdsa = Certificate.GetECDsaPrivateKey();
+        if (ecdsa is not null)
+        {
+            return ecdsa.SignHash(hash);
+        }
+
+        throw new RadixFailureException(RadixErrorCode.Signing, "The signing certificate does not contain a supported private key.");
+    }
+}

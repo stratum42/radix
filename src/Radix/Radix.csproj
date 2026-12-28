@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Fills LaTeX templates, compiles them to PDF, and signs the resulting documents.</Description>
+    <PackageId>Radix</PackageId>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Radix.Runtime/Radix.Runtime.csproj" />
+    <ProjectReference Include="../Radix.Templates/Radix.Templates.fsproj" />
+    <PackageReference Include="miPDFlib" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    <InternalsVisibleTo Include="Radix.Tests" />
+    <InternalsVisibleTo Include="Radix.Fuzzing" />
+  </ItemGroup>
+</Project>

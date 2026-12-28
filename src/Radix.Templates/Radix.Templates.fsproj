@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="Languages.fs" />
+    <Compile Include="Model.fs" />
+    <Compile Include="Parser.fs" />
+    <Compile Include="Escape.fs" />
+    <Compile Include="Expand.fs" />
+    <Compile Include="TemplateEngine.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Radix.Runtime/Radix.Runtime.csproj" />
+    <PackageReference Update="FSharp.Core" VersionOverride="10.1.405" />
+    <InternalsVisibleTo Include="Radix" />
+    <InternalsVisibleTo Include="Radix.Tests" />
+    <InternalsVisibleTo Include="Radix.Fuzzing" />
+  </ItemGroup>
+</Project>

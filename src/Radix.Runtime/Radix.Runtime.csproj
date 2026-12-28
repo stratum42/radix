@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="ZoneTree" />
+    <InternalsVisibleTo Include="Radix.Templates" />
+    <InternalsVisibleTo Include="Radix" />
+    <InternalsVisibleTo Include="Radix.Tests" />
+    <InternalsVisibleTo Include="Radix.Fuzzing" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install TeX Live
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y texlive-xetex texlive-latex-recommended texlive-latex-extra texlive-lang-european texlive-lang-greek texlive-lang-cyrillic texlive-lang-english texlive-lang-czechslovak texlive-lang-german texlive-lang-french texlive-lang-spanish texlive-lang-italian texlive-lang-polish texlive-lang-portuguese fonts-dejavu
+      - name: Build
+        run: dotnet build Radix.sln --configuration Release
+      - name: Test
+        run: dotnet test Radix.sln --configuration Release --no-build
