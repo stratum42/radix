@@ -53,6 +53,7 @@ public sealed class TemplateTests
     {
         var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Parse(Encoding.UTF8.GetBytes(@"\radixunknown{x}"), 8));
         Assert.Equal(RadixErrorCode.TemplateParse, error.Error.Code);
+        Assert.Contains("radixunknown", error.Error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -119,8 +120,23 @@ public sealed class TemplateTests
     {
         var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Parse(Encoding.UTF8.GetBytes("Hello\n\\radix{"), 8));
         Assert.Equal(RadixErrorCode.TemplateParse, error.Error.Code);
+        Assert.Equal("A Radix argument is not closed.", error.Error.Message);
         Assert.NotNull(error.Error.Location);
         Assert.Equal(2, error.Error.Location.Value.Line);
+    }
+
+    [Fact]
+    public void FillRecordsTemplateLocations()
+    {
+        var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes("\\begin{document}\n\\radix{title}\n\\end{document}\n"), 8);
+        var filled = TemplateEngine.Fill(
+            parsed,
+            new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Hello") },
+            "en",
+            4096,
+            1024,
+            10);
+        Assert.Contains(filled.LineMap, location => location.Line == 2 && location.Column == 1);
     }
 
     [Fact]
@@ -135,7 +151,7 @@ public sealed class TemplateTests
             body
             \end{document}
             """);
-        var offset = TemplateEngine.FindDocumentBegin(source);
+        var offset = Parser.FindDocumentBegin(source);
         Assert.True(offset > 0);
         Assert.Equal("\\begin{document}", Encoding.UTF8.GetString(source, offset, "\\begin{document}".Length));
         Assert.Equal(source.AsSpan().LastIndexOf("\\begin{document}"u8), offset);

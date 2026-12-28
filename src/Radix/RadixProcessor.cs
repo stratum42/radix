@@ -274,7 +274,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     }
 
     /// <summary>Verifies a signed PDF or a detached signature.</summary>
-    /// <param name="pdf">The PDF bytes to verify.</param>
+    /// <param name="pdf">The signed PDF, or the compiled PDF bytes covered by a detached signature.</param>
     /// <param name="detachedSignature">The detached signature bytes, when verifying a detached signature.</param>
     public RadixResult<VerificationResult> Verify(byte[] pdf, ReadOnlyMemory<byte>? detachedSignature = null)
     {

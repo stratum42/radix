@@ -77,7 +77,7 @@ internal static class DocumentSigner
 
             var validation = new SignatureValidationOptions
             {
-                CheckCertificateChain = options.CheckCertificateChain && (options.UseSystemTrustStore || options.TrustedRoots is not null)
+                CheckCertificateChain = ShouldCheckChain(options)
             };
             if (options.TrustedRoots is not null)
             {

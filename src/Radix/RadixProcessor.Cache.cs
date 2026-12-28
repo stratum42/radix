@@ -58,12 +58,12 @@ public sealed partial class RadixProcessor
         }
 
         var cacheKey = "cache/parse/" + hash;
-        var stored = await _store.TryGetAsync(cacheKey, cancellationToken).ConfigureAwait(false);
-        if (stored.Found)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_store.TryGet(cacheKey, out var stored))
         {
             try
             {
-                var decoded = TemplateCodec.Decode(stored.Value);
+                var decoded = TemplateCodec.Decode(stored);
                 _parsedCache.TryAdd(hash, decoded);
                 Interlocked.Increment(ref _parseCacheHits);
                 return decoded;

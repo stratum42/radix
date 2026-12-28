@@ -22,7 +22,7 @@ internal static class SourceInjector
         }
 
         var bytes = source.ToArray();
-        var index = TemplateEngine.FindDocumentBegin(bytes);
+        var index = Parser.FindDocumentBegin(bytes);
         if (index < 0)
         {
             throw new RadixFailureException(RadixErrorCode.Compilation, "The template does not contain \\begin{document}.");

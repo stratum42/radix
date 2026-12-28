@@ -8,12 +8,13 @@ open Radix
 open Radix.Runtime.Text
 
 /// <summary>Parses Radix template markers from UTF-8 LaTeX source.</summary>
-module Parser =
+module internal Parser =
     let private utf8 = UTF8Encoding(false, true)
+    let private documentMarker = "\\begin{document}"
 
-    type private Stop =
+    type private BlockEnd =
         | RepeatClose
-        | IfClose
+        | ConditionalClose
 
     type private State =
         { Text: string
@@ -26,9 +27,10 @@ module Parser =
     let private fail location message =
         raise (RadixFailureException(RadixError(RadixErrorCode.TemplateParse, message, Location = Nullable location)))
 
-    let private isLetter value = Char.IsAsciiLetter value
+    let private failParser location message : Parser<'Result> =
+        fun _ -> fail location message
 
-    let private isNameStart value = isLetter value
+    let private isLetter value = Char.IsAsciiLetter value
 
     let private isNamePart value =
         isLetter value || Char.IsAsciiDigit value || value = '_' || value = '-'
@@ -53,6 +55,21 @@ module Parser =
         getPosition |>> fun position -> locate state.Text (int position.Index)
 
     let private commandName = many1Satisfy Char.IsAsciiLetter
+
+    let private startsWith (stream: CharStream<State>) (value: string) =
+        let index = int stream.Index
+        index + value.Length <= stream.UserState.Text.Length
+        && stream.UserState.Text.AsSpan(index).StartsWith(value.AsSpan(), StringComparison.Ordinal)
+
+    let private skipCount (stream: CharStream<State>) count =
+        for _ in 1..count do
+            stream.Skip()
+
+    let private readName (text: string) start =
+        let mutable nameEnd = start
+        while nameEnd < text.Length && isLetter text[nameEnd] do
+            nameEnd <- nameEnd + 1
+        if nameEnd > start then text.Substring(start, nameEnd - start) else ""
 
     let private readBraced : Parser<string> =
         fun stream ->
@@ -90,7 +107,7 @@ module Parser =
         if String.IsNullOrEmpty name then
             fail location "A field name cannot be empty."
 
-        if not (isNameStart name[0]) then
+        if not (isLetter name[0]) then
             fail location $"The field name '{name}' is invalid."
 
         let mutable index = 1
@@ -102,7 +119,7 @@ module Parser =
                     fail location $"The field name '{name}' is invalid."
                 expectStart <- true
             elif expectStart then
-                if not (isNameStart value) then
+                if not (isLetter value) then
                     fail location $"The field name '{name}' is invalid."
                 expectStart <- false
             elif not (isNamePart value) then
@@ -110,6 +127,16 @@ module Parser =
             index <- index + 1
 
         name
+
+    let private parseFieldType location value =
+        match value with
+        | "text" -> Nullable FieldType.Text
+        | "number" -> Nullable FieldType.Number
+        | "date" -> Nullable FieldType.Date
+        | "boolean" -> Nullable FieldType.Boolean
+        | "list" -> Nullable FieldType.List
+        | "record" -> Nullable FieldType.Record
+        | _ -> fail location $"The field type '{value}' is not supported."
 
     let private parseDeclaration location (options: string) =
         let mutable fieldType = Nullable<FieldType>()
@@ -125,16 +152,7 @@ module Parser =
                 let key = part.Substring(0, separator).Trim().ToLowerInvariant()
                 let value = part.Substring(separator + 1).Trim()
                 match key with
-                | "type" ->
-                    fieldType <-
-                        match value.ToLowerInvariant() with
-                        | "text" -> Nullable FieldType.Text
-                        | "number" -> Nullable FieldType.Number
-                        | "date" -> Nullable FieldType.Date
-                        | "boolean" -> Nullable FieldType.Boolean
-                        | "list" -> Nullable FieldType.List
-                        | "record" -> Nullable FieldType.Record
-                        | _ -> fail location $"The field type '{value}' is not supported."
+                | "type" -> fieldType <- parseFieldType location (value.ToLowerInvariant())
                 | "max" ->
                     match Int32.TryParse value with
                     | true, parsed when parsed > 0 -> maxLength <- Nullable parsed
@@ -187,16 +205,6 @@ module Parser =
             | true, _ -> ()
             | _ -> fields[name] <- PlaceholderSchema(name, Nullable(), Nullable(), null, true, location)
 
-    let private skipCount (stream: CharStream<State>) count =
-        for _ in 1..count do
-            stream.Skip()
-
-    let private readName (text: string) start =
-        let mutable nameEnd = start
-        while nameEnd < text.Length && isLetter text[nameEnd] do
-            nameEnd <- nameEnd + 1
-        if nameEnd > start then text.Substring(start, nameEnd - start) else ""
-
     let private consumeVerbatim (stream: CharStream<State>) (environment: string) start =
         let text = stream.UserState.Text
         let closing = "\\end{" + environment + "}"
@@ -230,73 +238,78 @@ module Parser =
                     closed <- true
             builder.ToString()
 
+    let private consumeComment (stream: CharStream<State>) =
+        let builder = StringBuilder()
+        builder.Append(stream.Read()) |> ignore
+        while not stream.IsEndOfStream && stream.Peek() <> '\n' do
+            builder.Append(stream.Read()) |> ignore
+        builder.ToString()
+
+    let private consumePlain (stream: CharStream<State>) =
+        let builder = StringBuilder()
+        while not stream.IsEndOfStream && stream.Peek() <> '%' && stream.Peek() <> '\\' do
+            builder.Append(stream.Read()) |> ignore
+        builder.ToString()
+
+    let private verbatimEnvironment (text: string) afterName =
+        if afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim*}".AsSpan(), StringComparison.Ordinal) then
+            Some "verbatim*"
+        elif afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim}".AsSpan(), StringComparison.Ordinal) then
+            Some "verbatim"
+        else
+            None
+
     let private literalAtom : Parser<string> =
         fun stream ->
             if stream.IsEndOfStream then
                 Reply(Error, messageError "end of template")
-            else
+            elif stream.Peek() = '%' then
+                Reply(consumeComment stream)
+            elif stream.Peek() = '\\' then
+                let text = stream.UserState.Text
                 let start = int stream.Index
-                let peek = stream.Peek()
-                if peek = '%' then
-                    let builder = StringBuilder()
-                    builder.Append(stream.Read()) |> ignore
-                    while not stream.IsEndOfStream && stream.Peek() <> '\n' do
-                        builder.Append(stream.Read()) |> ignore
-                    Reply(builder.ToString())
-                elif peek = '\\' then
-                    let text = stream.UserState.Text
-                    let mutable slashes = 0
-                    let mutable index = start
-                    while index < text.Length && text[index] = '\\' do
-                        slashes <- slashes + 1
-                        index <- index + 1
+                let mutable slashes = 0
+                let mutable index = start
+                while index < text.Length && text[index] = '\\' do
+                    slashes <- slashes + 1
+                    index <- index + 1
 
-                    if slashes % 2 = 0 then
-                        skipCount stream slashes
-                        Reply(String('\\', slashes))
-                    else
-                        let name = readName text index
-                        if name.StartsWith("radix", StringComparison.Ordinal) then
-                            Reply(Error, messageError "radix marker")
-                        elif name = "verb" then
-                            skipCount stream (slashes + name.Length)
-                            let star = not stream.IsEndOfStream && stream.Peek() = '*'
-                            Reply(String('\\', slashes - 1) + consumeVerb stream star)
-                        elif name = "begin" then
-                            let afterName = index + name.Length
-                            let environment =
-                                if afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim*}".AsSpan(), StringComparison.Ordinal) then
-                                    Some "verbatim*"
-                                elif afterName < text.Length && text.AsSpan(afterName).StartsWith("{verbatim}".AsSpan(), StringComparison.Ordinal) then
-                                    Some "verbatim"
-                                else
-                                    None
-                            match environment with
-                            | None ->
-                                skipCount stream (slashes + name.Length)
-                                Reply(String('\\', slashes) + name)
-                            | Some value ->
-                                skipCount stream (slashes + name.Length)
-                                let body = consumeVerbatim stream value (start + slashes - 1)
-                                Reply(String('\\', slashes - 1) + body)
-                        elif name.Length > 0 then
+                if slashes % 2 = 0 then
+                    skipCount stream slashes
+                    Reply(String('\\', slashes))
+                else
+                    let name = readName text index
+                    if name.StartsWith("radix", StringComparison.Ordinal) then
+                        Reply(Error, messageError "radix marker")
+                    elif name = "verb" then
+                        skipCount stream (slashes + name.Length)
+                        let star = not stream.IsEndOfStream && stream.Peek() = '*'
+                        Reply(String('\\', slashes - 1) + consumeVerb stream star)
+                    elif name = "begin" then
+                        match verbatimEnvironment text (index + name.Length) with
+                        | None ->
                             skipCount stream (slashes + name.Length)
                             Reply(String('\\', slashes) + name)
-                        elif index < text.Length then
-                            skipCount stream slashes
-                            let escaped = stream.Read()
-                            Reply(String('\\', slashes) + string escaped)
-                        else
-                            skipCount stream slashes
-                            Reply(String('\\', slashes))
-                else
-                    let builder = StringBuilder()
-                    while not stream.IsEndOfStream && stream.Peek() <> '%' && stream.Peek() <> '\\' do
-                        builder.Append(stream.Read()) |> ignore
-                    if builder.Length = 0 then
-                        Reply(Error, messageError "literal")
+                        | Some environment ->
+                            skipCount stream (slashes + name.Length)
+                            let body = consumeVerbatim stream environment (start + slashes - 1)
+                            Reply(String('\\', slashes - 1) + body)
+                    elif name.Length > 0 then
+                        skipCount stream (slashes + name.Length)
+                        Reply(String('\\', slashes) + name)
+                    elif index < text.Length then
+                        skipCount stream slashes
+                        let escaped = stream.Read()
+                        Reply(String('\\', slashes) + string escaped)
                     else
-                        Reply(builder.ToString())
+                        skipCount stream slashes
+                        Reply(String('\\', slashes))
+            else
+                let plain = consumePlain stream
+                if plain.Length = 0 then
+                    Reply(Error, messageError "literal")
+                else
+                    Reply(plain)
 
     let private literalRun : Parser<TemplateNode> =
         currentLocation >>= fun location ->
@@ -311,19 +324,19 @@ module Parser =
             else
                 pzero
 
-    let private stopName = function
+    let private endName = function
         | RepeatClose -> "radixendrepeat"
-        | IfClose -> "radixendif"
+        | ConditionalClose -> "radixendif"
 
-    let private stopCommand stop : Parser<string> =
-        match stop with
+    let private endCommand blockEnd : Parser<string> =
+        match blockEnd with
         | None -> pzero
         | Some expected ->
             attempt (
                 pchar '\\' >>. commandName >>= fun name ->
                     match expected, name with
                     | RepeatClose, "radixendrepeat" -> preturn name
-                    | IfClose, ("radixelse" | "radixendif") -> preturn name
+                    | ConditionalClose, ("radixelse" | "radixendif") -> preturn name
                     | _ -> pzero)
 
     let private withLocals locals (parser: Parser<'Result>) : Parser<'Result> =
@@ -334,12 +347,10 @@ module Parser =
             stream.UserState <- previous
             reply
 
-    let rec private parseNodes depth stop : Parser<TemplateNode list * string option> =
+    let rec private parseNodes depth blockEnd : Parser<TemplateNode list * string option> =
         getUserState >>= fun state ->
         if depth > state.MaxDepth then
-            currentLocation >>= fun location ->
-                fail location "The template exceeds the maximum nesting depth."
-                preturn ([], None)
+            currentLocation >>= fun location -> failParser location "The template exceeds the maximum nesting depth."
         else
             let marker =
                 choice [
@@ -348,17 +359,16 @@ module Parser =
                 ]
 
             let content =
-                match stop with
+                match blockEnd with
                 | None -> marker
-                | Some _ -> notFollowedBy (stopCommand stop) >>. marker
+                | Some _ -> notFollowedBy (endCommand blockEnd) >>. marker
 
             many content >>= fun nodes ->
-                opt (stopCommand stop) >>= fun stopped ->
-                    match stop, stopped with
+                opt (endCommand blockEnd) >>= fun stopped ->
+                    match blockEnd, stopped with
                     | Some expected, None ->
                         currentLocation >>= fun location ->
-                            fail location $"The template is missing '\\{stopName expected}'."
-                            preturn ([], None)
+                            failParser location $"The template is missing '\\{endName expected}'."
                     | None, _ ->
                         eof >>% (List.choose id nodes, None)
                     | _, Some command ->
@@ -404,24 +414,21 @@ module Parser =
                 else
                     validateName location (condition.Substring(0, separator).Trim()), Some(condition.Substring(separator + 1).Trim())
             noteUse state.Fields state.Locals name location
-            parseNodes (depth + 1) (Some IfClose) >>= fun (whenTrue, marker) ->
+            parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenTrue, marker) ->
                 match marker with
                 | Some "radixendif" ->
-                    preturn (Some(TemplateNode.Conditional(name, expected, whenTrue, [], location)))
+                    preturn (Some(Conditional(name, expected, whenTrue, [], location)))
                 | Some "radixelse" ->
-                    parseNodes (depth + 1) (Some IfClose) >>= fun (whenFalse, endMarker) ->
+                    parseNodes (depth + 1) (Some ConditionalClose) >>= fun (whenFalse, endMarker) ->
                         if endMarker <> Some "radixendif" then
                             fail location "A conditional is missing '\\radixendif'."
-                        preturn (Some(TemplateNode.Conditional(name, expected, whenTrue, whenFalse, location)))
+                        preturn (Some(Conditional(name, expected, whenTrue, whenFalse, location)))
                 | _ ->
-                    fail location "A conditional is not closed."
-                    preturn None
+                    failParser location "A conditional is not closed."
         | "radixendrepeat" | "radixelse" | "radixendif" ->
-            fail location $"The command '\\{command}' has no matching opening command."
-            preturn None
+            failParser location $"The command '\\{command}' has no matching opening command."
         | _ ->
-            fail location $"The command '\\{command}' is not a recognized Radix command."
-            preturn None
+            failParser location $"The command '\\{command}' is not a recognized Radix command."
 
     let private document = parseNodes 0 None |>> fst
 
@@ -443,24 +450,22 @@ module Parser =
             | [], _ -> List.rev acc
         merge nodes []
 
-    let private cleanMessage (message: string) =
-        if message.Contains("A Radix command requires a braced argument.", StringComparison.Ordinal) then
-            "A Radix command requires a braced argument."
-        elif message.Contains("A Radix argument is not closed.", StringComparison.Ordinal) then
-            "A Radix argument is not closed."
-        else
-            "The template could not be parsed."
+    let private describeFailure (message: string) =
+        [ "A Radix command requires a braced argument."
+          "A Radix argument is not closed." ]
+        |> List.tryFind (fun known -> message.Contains(known, StringComparison.Ordinal))
+        |> Option.defaultValue "The template could not be parsed."
+
+    let private emptyState text maxDepth =
+        { Text = text
+          Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
+          Locals = []
+          MaxDepth = maxDepth }
 
     /// <summary>Parses a template and returns its syntax tree and schema.</summary>
     let Parse(source: byte array, maxDepth: int) =
         let text = decode source
-        let state =
-            { Text = text
-              Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
-              Locals = []
-              MaxDepth = maxDepth }
-
-        match runParserOnString document state "template" text with
+        match runParserOnString document (emptyState text maxDepth) "template" text with
         | Success(nodes, resultState, _) ->
             let placeholders =
                 resultState.Fields.Values
@@ -478,36 +483,25 @@ module Parser =
               Languages = languages
               Source = source }
         | Failure(message, error, _) ->
-            fail (locate text (int error.Position.Index)) (cleanMessage message)
+            fail (locate text (int error.Position.Index)) (describeFailure message)
 
-    let private skipProtected : Parser<unit> =
+    let private skipProtectedLiteral : Parser<unit> =
         fun stream ->
-            if stream.IsEndOfStream then
-                Reply(Error, messageError "end of template")
+            if stream.IsEndOfStream || startsWith stream documentMarker then
+                Reply(Error, messageError "document marker")
             else
-                let peek = stream.Peek()
-                if peek = '%' || peek = '\\' then
-                    let start = int stream.Index
-                    let reply = literalAtom stream
-                    if reply.Status = Ok then
-                        // Keep \begin available so \begin{document} can still be recognized.
-                        if stream.UserState.Text.AsSpan(start).StartsWith("\\begin{document}".AsSpan(), StringComparison.Ordinal) then
-                            stream.Seek(int64 start)
-                            Reply(Error, messageError "document marker")
-                        else
-                            Reply(())
-                    else
-                        stream.Seek(int64 start)
-                        Reply(Error, messageError "protected")
+                let reply = literalAtom stream
+                if reply.Status = Ok then
+                    Reply(())
                 else
-                    Reply(Error, messageError "plain")
+                    Reply(Error, reply.Error)
 
     let private documentBegin : Parser<int> =
         let rec scan () =
             getPosition >>= fun position ->
             choice [
-                pstring "\\begin{document}" >>% int position.Index
-                skipProtected >>. scan ()
+                pstring documentMarker >>% int position.Index
+                skipProtectedLiteral >>. scan ()
                 skipAnyChar >>. scan ()
                 eof >>% -1
             ]
@@ -516,11 +510,6 @@ module Parser =
     /// <summary>Returns the UTF-8 byte offset of the first real \begin{document}, or -1.</summary>
     let FindDocumentBegin(source: byte array) =
         let text = decode source
-        let state =
-            { Text = text
-              Fields = Dictionary<string, PlaceholderSchema>(StringComparer.Ordinal)
-              Locals = []
-              MaxDepth = 1 }
-        match runParserOnString documentBegin state "template" text with
+        match runParserOnString documentBegin (emptyState text 1) "template" text with
         | Success(index, _, _) when index >= 0 -> utf8.GetByteCount(text.AsSpan(0, index))
         | _ -> -1

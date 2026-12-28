@@ -51,13 +51,6 @@ internal sealed class DurableStore : IDisposable
         return true;
     }
 
-    internal Task<(bool Found, byte[] Value)> TryGetAsync(string key, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var found = TryGet(key, out var value);
-        return Task.FromResult((found, value));
-    }
-
     internal async Task PutAsync(string key, ReadOnlyMemory<byte> value, CancellationToken cancellationToken)
     {
         var encrypted = _cipher.Encrypt(key, value.Span);
