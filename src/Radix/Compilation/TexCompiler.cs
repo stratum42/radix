@@ -7,16 +7,32 @@ namespace Radix.Compilation;
 internal sealed class TexCompiler
 {
     private readonly CompilationOptions _options;
+    private readonly string _workRoot;
     private readonly int _maxPdfBytes;
     private readonly int _maxLogBytes;
     private readonly SemaphoreSlim _compilationSlots;
 
-    internal TexCompiler(CompilationOptions options, int maxPdfBytes, int maxLogBytes, int maxConcurrentCompilations)
+    internal TexCompiler(CompilationOptions options, string workRoot, int maxPdfBytes, int maxLogBytes, int maxConcurrentCompilations)
     {
         _options = options;
+        _workRoot = workRoot;
         _maxPdfBytes = maxPdfBytes;
         _maxLogBytes = maxLogBytes;
         _compilationSlots = new SemaphoreSlim(maxConcurrentCompilations, maxConcurrentCompilations);
+        Directory.CreateDirectory(_workRoot);
+    }
+
+    internal static void Cleanup(string workRoot)
+    {
+        if (!Directory.Exists(workRoot))
+        {
+            return;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(workRoot))
+        {
+            TryDelete(directory);
+        }
     }
 
     internal async Task<byte[]> CompileAsync(
@@ -27,7 +43,7 @@ internal sealed class TexCompiler
         CancellationToken cancellationToken)
     {
         await _compilationSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        var workDirectory = Path.Combine(Path.GetTempPath(), "radix-compile-" + Guid.NewGuid().ToString("N"));
+        var workDirectory = Path.Combine(_workRoot, Guid.NewGuid().ToString("N"));
         try
         {
             Directory.CreateDirectory(workDirectory);

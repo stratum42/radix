@@ -16,6 +16,7 @@ internal sealed class DurableStore : IDisposable
     private readonly RecordCipher _cipher;
     private readonly long _maxBytes;
     private readonly object _usageGate = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _usedBytes;
     private int _disposed;
 
@@ -219,35 +220,48 @@ internal sealed class DurableStore : IDisposable
         _maintainer.Dispose();
         _tree.Dispose();
         _cipher.Dispose();
+        _writeLock.Dispose();
     }
 
     private async Task CommitAsync(Action<ITransaction<string, byte[]>> action, CancellationToken cancellationToken)
     {
-        for (var attempt = 0; attempt < 8; attempt++)
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var transaction = _tree.BeginTransaction(TransactionIsolationLevel.Serializable);
-            try
+            for (var attempt = 0; attempt < 8; attempt++)
             {
-                action(transaction);
-                if (await transaction.TryCommitDurableAsync(cancellationToken).ConfigureAwait(false))
+                cancellationToken.ThrowIfCancellationRequested();
+                var usageBefore = Interlocked.Read(ref _usedBytes);
+                var transaction = _tree.BeginTransaction(TransactionIsolationLevel.Serializable);
+                try
                 {
-                    return;
+                    action(transaction);
+                    if (await transaction.TryCommitDurableAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        return;
+                    }
                 }
-            }
-            catch
-            {
-                transaction.Rollback();
-                throw;
-            }
-            finally
-            {
-                transaction.Dispose();
-            }
-        }
+                catch
+                {
+                    transaction.Rollback();
+                    Interlocked.Exchange(ref _usedBytes, usageBefore);
+                    throw;
+                }
+                finally
+                {
+                    transaction.Dispose();
+                }
 
-        throw new RadixFailureException(
-            new RadixError(RadixErrorCode.Storage, "The storage transaction could not be committed.", IsTransient: true));
+                Interlocked.Exchange(ref _usedBytes, usageBefore);
+            }
+
+            throw new RadixFailureException(
+                new RadixError(RadixErrorCode.Storage, "The storage transaction could not be committed.", IsTransient: true));
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     private long ReadUsage()

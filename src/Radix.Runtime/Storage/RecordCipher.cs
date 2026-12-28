@@ -10,6 +10,7 @@ internal sealed class RecordCipher : IDisposable
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private readonly AesGcm _aes;
+    private readonly object _gate = new();
 
     internal RecordCipher(ReadOnlySpan<byte> key)
     {
@@ -22,7 +23,10 @@ internal sealed class RecordCipher : IDisposable
         var ciphertext = new byte[plaintext.Length];
         var tag = new byte[TagSize];
         var associated = Encoding.UTF8.GetBytes(key);
-        _aes.Encrypt(nonce, plaintext, ciphertext, tag, associated);
+        lock (_gate)
+        {
+            _aes.Encrypt(nonce, plaintext, ciphertext, tag, associated);
+        }
 
         var output = new byte[1 + NonceSize + TagSize + ciphertext.Length];
         output[0] = Version;
@@ -46,7 +50,10 @@ internal sealed class RecordCipher : IDisposable
         var associated = Encoding.UTF8.GetBytes(key);
         try
         {
-            _aes.Decrypt(nonce, ciphertext, tag, plaintext, associated);
+            lock (_gate)
+            {
+                _aes.Decrypt(nonce, ciphertext, tag, plaintext, associated);
+            }
         }
         catch (CryptographicException)
         {

@@ -32,7 +32,12 @@ public sealed class RadixProcessor : IAsyncDisposable
     {
         _options = options;
         _store = store;
-        _compiler = new TexCompiler(options.Compilation, options.Limits.MaxPdfBytes, options.Limits.MaxLogBytes, options.Parallelism.MaxConcurrentCompilations);
+        _compiler = new TexCompiler(
+            options.Compilation,
+            Path.Combine(options.DataDirectory, "compile"),
+            options.Limits.MaxPdfBytes,
+            options.Limits.MaxLogBytes,
+            options.Parallelism.MaxConcurrentCompilations);
         _parsePool = new StagePool<string>("radix-parse", options.Parallelism.ParseWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Accepted, ParseAsync, token));
         _fillPool = new StagePool<string>("radix-fill", options.Parallelism.FillWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Parsed, FillAsync, token));
         _compilePool = new StagePool<string>("radix-compile", options.Parallelism.CompileWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Filled, CompileAsync, token));
@@ -295,7 +300,7 @@ public sealed class RadixProcessor : IAsyncDisposable
 
     private async Task RecoverAsync(CancellationToken cancellationToken)
     {
-        CleanupTemporaryDirectories();
+        TexCompiler.Cleanup(Path.Combine(_options.DataDirectory, "compile"));
         foreach (var key in _store.ScanKeys("job/"))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -333,8 +338,16 @@ public sealed class RadixProcessor : IAsyncDisposable
         {
             record = ReadJob(jobId);
         }
-        catch (RadixFailureException)
+        catch (Exception exception)
         {
+            var failed = new JobRecord
+            {
+                JobId = jobId,
+                State = JobState.Failed,
+                Error = ToError(exception),
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            CompleteWaiters(failed);
             return;
         }
 
@@ -647,23 +660,6 @@ public sealed class RadixProcessor : IAsyncDisposable
         var entry = zip.CreateEntry(name);
         using var output = entry.Open();
         output.Write(data);
-    }
-
-    private static void CleanupTemporaryDirectories()
-    {
-        foreach (var directory in Directory.EnumerateDirectories(Path.GetTempPath(), "radix-compile-*"))
-        {
-            try
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 
     private static async Task<RadixResult<T>> ExecuteAsync<T>(Func<Task<T>> action)

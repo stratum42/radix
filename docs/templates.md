@@ -65,4 +65,4 @@ A single line break becomes a space. Two or more consecutive line breaks become 
 
 Supported tags are `en`, `bg`, `cs`, `da`, `de`, `el`, `es`, `et`, `fi`, `fr`, `ga`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `sk`, `sl`, and `sv`.
 
-Radix inserts Babel setup before `\begin{document}`. Hyphenation patterns are checked before compilation, except for Maltese, for which TeX Live does not ship patterns. Font selection remains the responsibility of the template.
+Radix loads Babel and calls `\babelprovide` for each declared language before `\begin{document}`. Hyphenation patterns are checked before compilation, except for Maltese, for which TeX Live does not ship patterns. Font selection remains the responsibility of the template.

@@ -48,15 +48,18 @@ internal static class SourceInjector
         var builder = new StringBuilder();
         builder.AppendLine("% Radix language setup");
         builder.AppendLine("\\tracinglostchars=3");
-        var main = BabelName(languages[0]);
-        var others = languages.Skip(1).Select(BabelName).ToArray();
-        if (others.Length == 0)
+        builder.AppendLine("\\usepackage{babel}");
+        for (var index = 0; index < languages.Count; index++)
         {
-            builder.Append("\\usepackage[").Append(main).AppendLine("]{babel}");
-        }
-        else
-        {
-            builder.Append("\\usepackage[").Append(string.Join(',', others)).Append(",main=").Append(main).AppendLine("]{babel}");
+            var name = BabelName(languages[index]);
+            if (index == 0)
+            {
+                builder.Append("\\babelprovide[import,main]{").Append(name).AppendLine("}");
+            }
+            else
+            {
+                builder.Append("\\babelprovide[import]{").Append(name).AppendLine("}");
+            }
         }
 
         return builder.ToString();
