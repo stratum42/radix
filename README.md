@@ -18,7 +18,7 @@ dotnet test Radix.sln
 ## Use
 
 ```csharp
-await using var processor = await RadixProcessor.OpenAsync(new RadixOptions
+await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration
 {
     DataDirectory = ".radix"
 });
@@ -44,7 +44,7 @@ var result = await processor.ProduceAsync(new DocumentRequest
 });
 ```
 
-`RadixProcessor` keeps accepted jobs, intermediate artifacts, and unacknowledged results in durable storage. Call `AcknowledgeAsync` after the caller has stored the signed PDF.
+`RadixConfiguration` is the library configuration object. It holds storage, limits, worker counts, compilation defaults, and verification defaults. `RadixProcessor` keeps accepted jobs, intermediate artifacts, and unacknowledged results in durable storage. Call `AcknowledgeAsync` after the caller has stored the signed PDF.
 
 Named signers, timestamp clients, and revocation sources are registered with `RegisterSigner`, `RegisterTimestampClient`, and `RegisterRevocationSource`. Those objects stay in memory. A job that needs them waits in `AwaitingSigner` until they are registered again.
 

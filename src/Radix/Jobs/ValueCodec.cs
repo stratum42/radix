@@ -27,7 +27,14 @@ internal static class ValueCodec
 
     internal static Dictionary<string, RadixValue> Decode(ReadOnlySpan<byte> data)
     {
-        return new Dictionary<string, RadixValue>(ValueAdapters.FromJson(data, new RadixLimits { MaxValuesBytes = Math.Max(data.Length, 1), MaxFields = int.MaxValue }), StringComparer.Ordinal);
+        return new Dictionary<string, RadixValue>(
+            ValueAdapters.FromJson(
+                data,
+                new RadixConfiguration
+                {
+                    Limits = new RadixLimits { MaxValuesBytes = Math.Max(data.Length, 1), MaxFields = int.MaxValue }
+                }),
+            StringComparer.Ordinal);
     }
 
     private static void Write(Utf8JsonWriter writer, RadixValue value)

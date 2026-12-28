@@ -1,6 +1,6 @@
 # Architecture
 
-Radix is a stateful processor. A `RadixProcessor` owns durable storage and a fixed set of pipeline workers.
+Radix is a stateful processor. A `RadixProcessor` is opened with one `RadixConfiguration` object and owns durable storage and a fixed set of pipeline workers.
 
 ## Pipeline
 

@@ -91,7 +91,7 @@ static void FuzzJson(Random random)
 
     try
     {
-        ValueAdapters.FromJson(Encoding.UTF8.GetBytes(payload), new RadixLimits());
+        ValueAdapters.FromJson(Encoding.UTF8.GetBytes(payload), new RadixConfiguration());
     }
     catch (RadixFailureException)
     {

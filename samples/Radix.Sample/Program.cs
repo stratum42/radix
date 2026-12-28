@@ -6,7 +6,7 @@ using var rsa = RSA.Create(2048);
 var request = new CertificateRequest("CN=Radix Sample", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
 
-await using var processor = await RadixProcessor.OpenAsync(new RadixOptions
+await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration
 {
     DataDirectory = Path.Combine(Path.GetTempPath(), "radix-sample")
 });

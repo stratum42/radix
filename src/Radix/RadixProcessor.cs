@@ -10,7 +10,7 @@ namespace Radix;
 /// <summary>Fills LaTeX templates, compiles them, and signs the resulting PDFs.</summary>
 public sealed partial class RadixProcessor : IAsyncDisposable
 {
-    private readonly RadixOptions _options;
+    private readonly RadixConfiguration _options;
     private readonly DurableStore _store;
     private readonly TexCompiler _compiler;
     private readonly StagePool<string> _parsePool;
@@ -24,7 +24,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     /// <summary>Gets the number of compilations served from the durable PDF cache.</summary>
     internal int PdfCacheHits => Volatile.Read(ref _pdfCacheHits);
 
-    private RadixProcessor(RadixOptions options, DurableStore store)
+    private RadixProcessor(RadixConfiguration options, DurableStore store)
     {
         _options = options;
         _store = store;
@@ -41,14 +41,14 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     }
 
     /// <summary>Opens a processor and recovers unfinished jobs.</summary>
-    /// <param name="options">Storage, limits, parallelism, and compilation settings.</param>
+    /// <param name="configuration">Storage, limits, parallelism, compilation, and verification settings.</param>
     /// <param name="cancellationToken">Cancels recovery of unfinished jobs.</param>
-    public static async Task<RadixProcessor> OpenAsync(RadixOptions options, CancellationToken cancellationToken = default)
+    public static async Task<RadixProcessor> OpenAsync(RadixConfiguration configuration, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(options);
-        options.Validate();
-        var store = new DurableStore(options.DataDirectory, options.StorageKey, options.Limits.MaxStorageBytes);
-        var processor = new RadixProcessor(options, store);
+        ArgumentNullException.ThrowIfNull(configuration);
+        configuration.Validate();
+        var store = new DurableStore(configuration.DataDirectory, configuration.StorageKey, configuration.Limits.MaxStorageBytes);
+        var processor = new RadixProcessor(configuration, store);
         await processor.RecoverAsync(cancellationToken).ConfigureAwait(false);
         return processor;
     }
@@ -271,13 +271,20 @@ public sealed partial class RadixProcessor : IAsyncDisposable
 
     /// <summary>Verifies a signed PDF or a detached signature.</summary>
     /// <param name="pdf">The PDF bytes to verify.</param>
-    /// <param name="options">Verification settings. The default checks the certificate chain.</param>
-    public RadixResult<VerificationResult> Verify(byte[] pdf, VerificationOptions? options = null)
+    /// <param name="detachedSignature">The detached signature bytes, when verifying a detached signature.</param>
+    public RadixResult<VerificationResult> Verify(byte[] pdf, ReadOnlyMemory<byte>? detachedSignature = null)
     {
         try
         {
             ArgumentNullException.ThrowIfNull(pdf);
-            return RadixResult<VerificationResult>.Success(DocumentSigner.Verify(pdf, options ?? new VerificationOptions()));
+            var options = new VerificationOptions
+            {
+                CheckCertificateChain = _options.Verification.CheckCertificateChain,
+                UseSystemTrustStore = _options.Verification.UseSystemTrustStore,
+                TrustedRoots = _options.Verification.TrustedRoots,
+                DetachedSignature = detachedSignature ?? _options.Verification.DetachedSignature
+            };
+            return RadixResult<VerificationResult>.Success(DocumentSigner.Verify(pdf, options));
         }
         catch (Exception exception)
         {

@@ -12,7 +12,7 @@ public sealed class RecoveryTests
         {
             using var certificate = TestSupport.CreateCertificate();
             string jobId;
-            await using (var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory }))
+            await using (var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory }))
             {
                 processor.RegisterSigner("main", new TestSigner(certificate));
                 var submitted = await processor.SubmitAsync(Request(certificate, "main"));
@@ -22,13 +22,17 @@ public sealed class RecoveryTests
                 Assert.True(completed.IsSuccess, completed.Error?.Message);
             }
 
-            await using var recovered = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var recovered = await RadixProcessor.OpenAsync(new RadixConfiguration
+            {
+                DataDirectory = directory,
+                Verification = new VerificationOptions { CheckCertificateChain = false }
+            });
             var snapshot = recovered.GetJob(jobId);
             Assert.True(snapshot.IsSuccess);
             Assert.Equal(JobState.Completed, snapshot.Value.State);
             var result = await recovered.WaitAsync(jobId);
             Assert.True(result.IsSuccess, result.Error?.Message);
-            var verified = recovered.Verify(result.Value.Pdf, new VerificationOptions { CheckCertificateChain = false });
+            var verified = recovered.Verify(result.Value.Pdf);
             Assert.True(verified.Value.IsValid);
         }
         finally
@@ -43,7 +47,7 @@ public sealed class RecoveryTests
         var directory = TestSupport.NewDirectory("radix-batch-");
         try
         {
-            await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
             using var certificate = TestSupport.CreateCertificate();
             var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(index => processor.ProduceAsync(new DocumentRequest
             {

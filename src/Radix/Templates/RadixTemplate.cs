@@ -62,17 +62,19 @@ public sealed class RadixTemplate
     }
 
     /// <summary>Reads a template from a stream.</summary>
-    public static async Task<RadixTemplate> FromStreamAsync(Stream stream, int maxBytes, CancellationToken cancellationToken = default)
+    public static async Task<RadixTemplate> FromStreamAsync(Stream stream, RadixConfiguration configuration, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var bytes = await ReadBoundedAsync(stream, maxBytes, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(configuration);
+        var bytes = await ReadBoundedAsync(stream, configuration.Limits.MaxTemplateBytes, cancellationToken).ConfigureAwait(false);
         return FromUtf8(bytes);
     }
 
     /// <summary>Creates a template from a ZIP archive.</summary>
-    public static RadixTemplate FromZip(ReadOnlySpan<byte> archive, RadixLimits limits, string rootName = "main.tex")
+    public static RadixTemplate FromZip(ReadOnlySpan<byte> archive, RadixConfiguration configuration, string rootName = "main.tex")
     {
-        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(configuration);
+        var limits = configuration.Limits;
         if (archive.Length > limits.MaxArchiveBytes)
         {
             throw new RadixFailureException(RadixErrorCode.ResourceLimit, "The template archive exceeds the maximum size.");

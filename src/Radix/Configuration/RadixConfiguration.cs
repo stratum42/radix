@@ -1,7 +1,7 @@
 namespace Radix;
 
 /// <summary>Configures a Radix processor.</summary>
-public sealed class RadixOptions
+public sealed class RadixConfiguration
 {
     /// <summary>Directory used for durable storage.</summary>
     public string DataDirectory { get; init; } = Path.Combine(Environment.CurrentDirectory, ".radix");
@@ -18,10 +18,13 @@ public sealed class RadixOptions
     /// <summary>Default compilation options.</summary>
     public CompilationOptions Compilation { get; init; } = new();
 
+    /// <summary>Default signature verification options.</summary>
+    public VerificationOptions Verification { get; init; } = new();
+
     /// <summary>Maximum number of attempts for a transient failure.</summary>
     public int MaxTransientAttempts { get; init; } = 3;
 
-    /// <summary>Validates the processor options.</summary>
+    /// <summary>Validates the processor configuration.</summary>
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(DataDirectory))

@@ -14,7 +14,7 @@ public sealed class GapTests
         var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
-            await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
             using var certificate = TestSupport.CreateCertificate();
             var template = RadixTemplate.FromText("""
                 \documentclass{article}
@@ -63,7 +63,7 @@ public sealed class GapTests
         var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
-            await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
             using var certificate = TestSupport.CreateCertificate();
             var request = Request(certificate, "Cached");
             var first = await processor.ProduceAsync(request);
@@ -84,7 +84,7 @@ public sealed class GapTests
         var directory = TestSupport.NewDirectory("radix-gap-");
         try
         {
-            await using var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
             using var certificate = TestSupport.CreateCertificate();
             var first = await processor.ProduceAsync(ArchiveRequest(certificate, "one"));
             var second = await processor.ProduceAsync(ArchiveRequest(certificate, "two"));
@@ -105,7 +105,7 @@ public sealed class GapTests
         try
         {
             string jobId;
-            await using (var processor = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory }))
+            await using (var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory }))
             {
                 using var certificate = TestSupport.CreateCertificate();
                 var submitted = await processor.SubmitAsync(new DocumentRequest
@@ -121,7 +121,7 @@ public sealed class GapTests
                 Assert.Equal(RadixErrorCode.AwaitingSigner, waiting.Error.Code);
             }
 
-            await using var recovered = await RadixProcessor.OpenAsync(new RadixOptions { DataDirectory = directory });
+            await using var recovered = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
             using var recoveredCertificate = TestSupport.CreateCertificate();
             recovered.RegisterSigner("main", new TestSigner(recoveredCertificate));
             var completed = await recovered.WaitAsync(jobId);
@@ -170,7 +170,7 @@ public sealed class GapTests
 
         return new DocumentRequest
         {
-            Template = RadixTemplate.FromZip(stream.ToArray(), new RadixLimits()),
+            Template = RadixTemplate.FromZip(stream.ToArray(), new RadixConfiguration()),
             Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Archive") },
             Signing = new SigningOptions { Certificate = certificate }
         };

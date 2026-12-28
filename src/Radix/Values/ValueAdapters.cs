@@ -8,9 +8,10 @@ namespace Radix;
 public static class ValueAdapters
 {
     /// <summary>Reads a JSON object of field values.</summary>
-    public static IReadOnlyDictionary<string, RadixValue> FromJson(ReadOnlySpan<byte> utf8Json, RadixLimits limits)
+    public static IReadOnlyDictionary<string, RadixValue> FromJson(ReadOnlySpan<byte> utf8Json, RadixConfiguration configuration)
     {
-        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(configuration);
+        var limits = configuration.Limits;
         if (utf8Json.Length > limits.MaxValuesBytes)
         {
             throw new RadixFailureException(RadixErrorCode.ResourceLimit, "The field values exceed the maximum size.");
