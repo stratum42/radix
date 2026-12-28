@@ -35,11 +35,13 @@ internal sealed class TexCompiler
         }
     }
 
-    internal async Task<byte[]> CompileAsync(
+    internal async Task<CompilationOutput> CompileAsync(
         byte[] source,
         IReadOnlyDictionary<string, byte[]> assets,
         IReadOnlyList<string> languages,
         CompilationOptions options,
+        ReadOnlyMemory<int> lineMap,
+        IReadOnlyDictionary<string, byte[]>? auxiliary,
         CancellationToken cancellationToken)
     {
         await _compilationSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -48,6 +50,19 @@ internal sealed class TexCompiler
         {
             Directory.CreateDirectory(workDirectory);
             LanguagePreflight.EnsureAvailable(languages, options.TexDirectory, cancellationToken);
+            if (auxiliary is not null)
+            {
+                foreach (var file in auxiliary)
+                {
+                    if (file.Key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || file.Key.Contains("..", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    await File.WriteAllBytesAsync(Path.Combine(workDirectory, file.Key), file.Value, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             await File.WriteAllBytesAsync(Path.Combine(workDirectory, "main.tex"), source, cancellationToken).ConfigureAwait(false);
             foreach (var asset in assets)
             {
@@ -71,13 +86,13 @@ internal sealed class TexCompiler
             string output = string.Empty;
             for (var pass = 0; pass < passes; pass++)
             {
-                (output, log) = await RunAsync(executable, workDirectory, options, cancellationToken).ConfigureAwait(false);
+                (output, log) = await RunAsync(executable, workDirectory, options, lineMap, cancellationToken).ConfigureAwait(false);
             }
 
             var pdfPath = Path.Combine(workDirectory, "main.pdf");
             if (!File.Exists(pdfPath))
             {
-                throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes));
+                throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes, lineMap.Span));
             }
 
             var pdf = await File.ReadAllBytesAsync(pdfPath, cancellationToken).ConfigureAwait(false);
@@ -89,10 +104,10 @@ internal sealed class TexCompiler
             if (log.Contains("Missing character:", StringComparison.Ordinal) ||
                 log.Contains("Undefined control sequence", StringComparison.Ordinal))
             {
-                throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes));
+                throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes, lineMap.Span));
             }
 
-            return pdf;
+            return new CompilationOutput(pdf, ReadAuxiliary(workDirectory));
         }
         catch (OperationCanceledException)
         {
@@ -113,7 +128,7 @@ internal sealed class TexCompiler
         }
     }
 
-    private async Task<(string Output, string Log)> RunAsync(string executable, string workDirectory, CompilationOptions options, CancellationToken cancellationToken)
+    private async Task<(string Output, string Log)> RunAsync(string executable, string workDirectory, CompilationOptions options, ReadOnlyMemory<int> lineMap, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(options.Timeout);
@@ -183,7 +198,7 @@ internal sealed class TexCompiler
 
         if (process.ExitCode != 0 && !File.Exists(Path.Combine(workDirectory, "main.pdf")))
         {
-            throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes));
+            throw new RadixFailureException(LogAnalyzer.Analyze(log, output, _maxLogBytes, lineMap.Span));
         }
 
         return (output, log);
@@ -201,6 +216,21 @@ internal sealed class TexCompiler
         stream.Seek(-_maxLogBytes, SeekOrigin.End);
         using var tail = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
         return await tail.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Dictionary<string, byte[]> ReadAuxiliary(string workDirectory)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var extension in new[] { ".aux", ".toc", ".out", ".lof", ".lot" })
+        {
+            var path = Path.Combine(workDirectory, "main" + extension);
+            if (File.Exists(path))
+            {
+                files["main" + extension] = File.ReadAllBytes(path);
+            }
+        }
+
+        return files;
     }
 
     private static void TryKill(Process process)

@@ -8,7 +8,11 @@ internal static class SourceInjector
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static byte[] InjectLanguages(ReadOnlySpan<byte> source, string defaultLanguage, IReadOnlyList<string> fieldLanguages)
+    internal static InjectedSource InjectLanguages(
+        ReadOnlySpan<byte> source,
+        ReadOnlySpan<int> lineMap,
+        string defaultLanguage,
+        IReadOnlyList<string> fieldLanguages)
     {
         var languages = new List<string>();
         Add(languages, defaultLanguage);
@@ -27,7 +31,48 @@ internal static class SourceInjector
         }
 
         var injected = text.Insert(index, setup);
-        return Utf8.GetBytes(injected);
+        return new InjectedSource(Utf8.GetBytes(injected), SpliceMap(lineMap, text, index, setup));
+    }
+
+    private static int[] SpliceMap(ReadOnlySpan<int> lineMap, string text, int insertIndex, string setup)
+    {
+        var insertLine = 1;
+        for (var i = 0; i < insertIndex; i++)
+        {
+            if (text[i] == '\n')
+            {
+                insertLine++;
+            }
+        }
+
+        var origin = insertLine - 1 < lineMap.Length ? lineMap[insertLine - 1] : 0;
+        var setupLines = 0;
+        foreach (var character in setup)
+        {
+            if (character == '\n')
+            {
+                setupLines++;
+            }
+        }
+
+        var map = new int[lineMap.Length + setupLines];
+        var written = 0;
+        for (var line = 0; line < insertLine - 1 && line < lineMap.Length; line++)
+        {
+            map[written++] = lineMap[line];
+        }
+
+        for (var line = 0; line < setupLines; line++)
+        {
+            map[written++] = origin;
+        }
+
+        for (var line = insertLine - 1; line < lineMap.Length; line++)
+        {
+            map[written++] = lineMap[line];
+        }
+
+        return map;
     }
 
     private static void Add(List<string> languages, string tag)

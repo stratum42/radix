@@ -15,6 +15,8 @@ internal sealed class JobRecord
 
     public string? FilledBlob { get; set; }
 
+    public string? MapBlob { get; set; }
+
     public string? PdfBlob { get; set; }
 
     public string? SignedBlob { get; set; }
@@ -22,6 +24,10 @@ internal sealed class JobRecord
     public string? DetachedBlob { get; set; }
 
     public string? SignerName { get; set; }
+
+    public string? TimestampClientName { get; set; }
+
+    public string? RevocationSourceName { get; set; }
 
     public string? CertificateThumbprint { get; set; }
 

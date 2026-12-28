@@ -35,7 +35,7 @@ public sealed class TemplateTests
     {
         var parsed = TemplateEngine.Parse(Encoding.UTF8.GetBytes(@"\begin{document}\radix{title}\end{document}"), 8);
         var values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText(@"A&B_50%$#{}~\^") };
-        var filled = Encoding.UTF8.GetString(TemplateEngine.Fill(parsed, values, "en", 4096, 1024, 100));
+        var filled = Encoding.UTF8.GetString(TemplateEngine.Fill(parsed, values, "en", 4096, 1024, 100).Source);
         Assert.Contains(@"A\&B\_50\%\$\#\{\}\textasciitilde{}\textbackslash{}\textasciicircum{}", filled);
         Assert.DoesNotContain(@"\radix", filled);
     }
@@ -69,7 +69,7 @@ public sealed class TemplateTests
             ]),
             ["show"] = RadixValue.FromBoolean(true)
         };
-        var filled = Encoding.UTF8.GetString(TemplateEngine.Fill(parsed, values, "en", 8192, 1024, 100));
+        var filled = Encoding.UTF8.GetString(TemplateEngine.Fill(parsed, values, "en", 8192, 1024, 100).Source);
         Assert.Contains("One", filled);
         Assert.Contains("Two", filled);
         Assert.Contains("yes", filled);

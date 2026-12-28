@@ -16,3 +16,9 @@ type ParsedTemplate =
       Schema: TemplateSchema
       Languages: string list
       Source: byte array }
+
+/// <summary>Expanded LaTeX together with the template line of each generated line.</summary>
+type FilledTemplate =
+    { Source: byte array
+      /// <summary>One-based template line for each generated line. Zero means the line has no template origin.</summary>
+      LineMap: int array }

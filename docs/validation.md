@@ -33,3 +33,4 @@ dotnet run --project tests/Radix.Fuzzing -- 200000 99
 - TeX Live does not ship Maltese hyphenation patterns. Maltese text is supported, and Radix does not require a pattern file for that language.
 - PAdES profiles above B-B require the caller to supply a timestamp client, and B-LT or B-LTA also require a revocation source. Those clients are not stored and must be supplied again after a restart.
 - Windows and macOS are covered by CI configuration. This validation run was performed on Linux.
+- Compilation diagnostics are mapped back to template lines. Repeated fills reuse cached PDFs when the compilation inputs are unchanged. Jobs waiting for signing material return `AwaitingSigner` and resume after the named credentials are registered.

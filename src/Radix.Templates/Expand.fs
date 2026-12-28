@@ -115,7 +115,7 @@ module Expand =
                 String.Equals(value.ToString(), expected, StringComparison.Ordinal)
             | _ -> false
 
-    /// <summary>Expands the template and returns UTF-8 LaTeX.</summary>
+    /// <summary>Expands the template and returns UTF-8 LaTeX with a source map.</summary>
     let Run
         (
             template: ParsedTemplate,
@@ -146,20 +146,45 @@ module Expand =
                 fail RadixErrorCode.InvalidValue $"The field '{pair.Key}' is not declared by the template." pair.Key (SourceLocation(1, 1, 0))
 
         let output = StringBuilder()
+        let lineMap = ResizeArray<int>()
+        let mutable atLineStart = true
         let mutable iterations = 0
         let mutable expandedBytes = 0
 
-        let append (text: string) =
+        let append (text: string) (originLine: int) =
             let bytes = utf8.GetByteCount text
             expandedBytes <- expandedBytes + bytes
             if expandedBytes > maxExpandedBytes then
                 raise (RadixFailureException(RadixError(RadixErrorCode.ResourceLimit, "The expanded template exceeds the maximum size.")))
-            output.Append text |> ignore
+
+            for character in text do
+                if atLineStart then
+                    lineMap.Add originLine
+                    atLineStart <- false
+
+                output.Append character |> ignore
+                if character = '\n' then
+                    atLineStart <- true
+
+        let appendLiteral (text: string) (startLine: int) =
+            let mutable line = startLine
+            let mutable index = 0
+            while index < text.Length do
+                let start = index
+                while index < text.Length && text[index] <> '\n' do
+                    index <- index + 1
+
+                if index < text.Length then
+                    append (text.Substring(start, index - start + 1)) line
+                    line <- line + 1
+                    index <- index + 1
+                else if index > start then
+                    append (text.Substring(start, index - start)) line
 
         let rec render nodes scopes =
             for node in nodes do
                 match node with
-                | Literal(text, _) -> append (utf8.GetString text)
+                | Literal(text, location) -> appendLiteral (utf8.GetString text) location.Line
                 | Field(name, location) ->
                     match resolve values scopes name with
                     | None ->
@@ -185,10 +210,10 @@ module Expand =
                             match declarations.TryGetValue name with
                             | true, declaration -> Some declaration
                             | _ -> None
-                        append (formatValue value declaration defaultLanguage name location maxFieldBytes)
+                        append (formatValue value declaration defaultLanguage name location maxFieldBytes) location.Line
                 | Index(alias, location) ->
                     match scopes |> List.tryFind (fun scope -> scope.Alias = alias) with
-                    | Some scope -> append (scope.Index.ToString(CultureInfo.InvariantCulture))
+                    | Some scope -> append (scope.Index.ToString(CultureInfo.InvariantCulture)) location.Line
                     | None -> fail RadixErrorCode.TemplateParse $"The index alias '{alias}' is not in scope." alias location
                 | Repeat(collection, alias, body, location) ->
                     match resolve values scopes collection with
@@ -210,4 +235,11 @@ module Expand =
                         render whenFalse scopes
 
         render template.Nodes []
-        utf8.GetBytes(output.ToString())
+        if output.Length > 0 && atLineStart then
+            // A trailing newline does not start an additional generated line.
+            ()
+        elif output.Length > 0 && lineMap.Count = 0 then
+            lineMap.Add 1
+
+        { Source = utf8.GetBytes(output.ToString())
+          LineMap = lineMap.ToArray() }

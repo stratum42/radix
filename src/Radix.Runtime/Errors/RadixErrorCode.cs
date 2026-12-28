@@ -54,6 +54,9 @@ public enum RadixErrorCode
     /// <summary>The job is not in a state that permits the requested operation.</summary>
     InvalidJobState,
 
+    /// <summary>The job is waiting for a signer, timestamp client, or revocation source.</summary>
+    AwaitingSigner,
+
     /// <summary>The operation was cancelled.</summary>
     Cancelled,
 

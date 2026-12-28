@@ -6,6 +6,7 @@
     <Compile Include="Escape.fs" />
     <Compile Include="Expand.fs" />
     <Compile Include="TemplateEngine.fs" />
+    <Compile Include="TemplateCodec.fs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Radix.Runtime/Radix.Runtime.csproj" />

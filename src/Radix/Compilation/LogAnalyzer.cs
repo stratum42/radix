@@ -15,7 +15,7 @@ internal static partial class LogAnalyzer
     [GeneratedRegex(@"l\.(?<line>\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex LineMarker();
 
-    internal static RadixError Analyze(string log, string standardOutput, int maxLogBytes)
+    internal static RadixError Analyze(string log, string standardOutput, int maxLogBytes, ReadOnlySpan<int> lineMap = default)
     {
         var combined = string.IsNullOrWhiteSpace(log) ? standardOutput : log;
         if (combined.Length > maxLogBytes)
@@ -30,7 +30,8 @@ internal static partial class LogAnalyzer
             diagnostics.Add(new RadixDiagnostic(
                 "tex.file-line",
                 match.Groups["message"].Value.Trim(),
-                GeneratedLocation: new SourceLocation(line, 1, 0)));
+                Map(lineMap, line),
+                new SourceLocation(line, 1, 0)));
         }
 
         foreach (Match match in BangError().Matches(combined))
@@ -40,7 +41,11 @@ internal static partial class LogAnalyzer
             SourceLocation? generated = lineMatch.Success
                 ? new SourceLocation(int.Parse(lineMatch.Groups["line"].Value), 1, 0)
                 : null;
-            diagnostics.Add(new RadixDiagnostic(Classify(message), message, GeneratedLocation: generated));
+            diagnostics.Add(new RadixDiagnostic(
+                Classify(message),
+                message,
+                generated is { } generatedLine ? Map(lineMap, generatedLine.Line) : null,
+                generated));
         }
 
         if (combined.Contains("Missing character:", StringComparison.Ordinal))
@@ -52,7 +57,19 @@ internal static partial class LogAnalyzer
         var messageText = diagnostics.Count > 0
             ? diagnostics[0].Message
             : "The TeX engine failed to produce a PDF.";
-        return new RadixError(code, messageText, Diagnostics: diagnostics.ToImmutable());
+        var location = diagnostics.Count > 0 ? diagnostics[0].Location : null;
+        return new RadixError(code, messageText, Location: location, Diagnostics: diagnostics.ToImmutable());
+    }
+
+    private static SourceLocation? Map(ReadOnlySpan<int> lineMap, int generatedLine)
+    {
+        if (generatedLine <= 0 || generatedLine > lineMap.Length)
+        {
+            return null;
+        }
+
+        var templateLine = lineMap[generatedLine - 1];
+        return templateLine > 0 ? new SourceLocation(templateLine, 1, 0) : null;
     }
 
     private static string Classify(string message)

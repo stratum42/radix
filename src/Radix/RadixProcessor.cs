@@ -19,6 +19,8 @@ public sealed class RadixProcessor : IAsyncDisposable
     private readonly DurableStore _store;
     private readonly TexCompiler _compiler;
     private readonly ConcurrentDictionary<string, IRadixSigner> _signers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, MiPdf.Signatures.ITimestampClient> _timestampClients = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, MiPdf.Signatures.IRevocationSource> _revocationSources = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JobRecord>> _waiters = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ParsedTemplate> _parsedCache = new(StringComparer.Ordinal);
     private readonly StagePool<string> _parsePool;
@@ -27,6 +29,10 @@ public sealed class RadixProcessor : IAsyncDisposable
     private readonly StagePool<string> _signPool;
     private readonly CancellationTokenSource _lifetime = new();
     private int _disposed;
+    private int _pdfCacheHits;
+
+    /// <summary>Gets the number of compilations served from the durable PDF cache.</summary>
+    internal int PdfCacheHits => Volatile.Read(ref _pdfCacheHits);
 
     private RadixProcessor(RadixOptions options, DurableStore store)
     {
@@ -61,16 +67,61 @@ public sealed class RadixProcessor : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(signer);
         _signers[name] = signer;
+        ResumeWaitingJobs();
+    }
+
+    /// <summary>Registers a named timestamp client for recovered and submitted jobs.</summary>
+    public void RegisterTimestampClient(string name, MiPdf.Signatures.ITimestampClient client)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(client);
+        _timestampClients[name] = client;
+        ResumeWaitingJobs();
+    }
+
+    /// <summary>Registers a named revocation source for recovered and submitted jobs.</summary>
+    public void RegisterRevocationSource(string name, MiPdf.Signatures.IRevocationSource source)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(source);
+        _revocationSources[name] = source;
+        ResumeWaitingJobs();
+    }
+
+    private void ResumeWaitingJobs()
+    {
         foreach (var jobId in _store.ScanKeys("job/"))
         {
             var record = ReadJob(jobId["job/".Length..]);
-            if (record.State == JobState.AwaitingSigner && string.Equals(record.SignerName, name, StringComparison.Ordinal))
+            if (record.State == JobState.AwaitingSigner && SigningMaterialReady(record))
             {
                 record.State = JobState.Compiled;
                 WriteJob(record);
                 _ = _signPool.EnqueueAsync(record.JobId, _lifetime.Token);
             }
         }
+    }
+
+    private bool SigningMaterialReady(JobRecord record)
+    {
+        if (record.SignerName is null || !_signers.ContainsKey(record.SignerName))
+        {
+            return false;
+        }
+
+        if (record.Profile is PadesProfile.BaselineT or PadesProfile.BaselineLT or PadesProfile.BaselineLTA &&
+            (record.TimestampClientName is null || !_timestampClients.ContainsKey(record.TimestampClientName)))
+        {
+            return false;
+        }
+
+        if (record.Profile is PadesProfile.BaselineLT or PadesProfile.BaselineLTA &&
+            (record.RevocationSourceName is null || !_revocationSources.ContainsKey(record.RevocationSourceName)))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>Inspects a template and returns its placeholder schema.</summary>
@@ -98,7 +149,7 @@ public sealed class RadixProcessor : IAsyncDisposable
                 _options.Limits.MaxExpandedBytes,
                 _options.Limits.MaxFieldBytes,
                 _options.Limits.MaxIterations);
-            return Task.FromResult(filled);
+            return Task.FromResult(filled.Source);
         });
     }
 
@@ -120,6 +171,8 @@ public sealed class RadixProcessor : IAsyncDisposable
                 TemplateBlob = await _store.PutBlobAsync(PackTemplate(request.Template), cancellationToken).ConfigureAwait(false),
                 ValuesBlob = await _store.PutBlobAsync(ValueCodec.Encode(request.Values), cancellationToken).ConfigureAwait(false),
                 SignerName = request.Signing.SignerName,
+                TimestampClientName = request.Signing.TimestampClientName,
+                RevocationSourceName = request.Signing.RevocationSourceName,
                 CertificateThumbprint = signer?.Certificate.Thumbprint,
                 Profile = request.Signing.Profile,
                 Detached = request.Signing.Detached,
@@ -142,6 +195,20 @@ public sealed class RadixProcessor : IAsyncDisposable
                 record.SignerName = ephemeral;
             }
 
+            if (request.Signing.TimestampClient is not null && request.Signing.TimestampClientName is null)
+            {
+                var ephemeral = "timestamp:" + jobId;
+                _timestampClients[ephemeral] = request.Signing.TimestampClient;
+                record.TimestampClientName = ephemeral;
+            }
+
+            if (request.Signing.RevocationSource is not null && request.Signing.RevocationSourceName is null)
+            {
+                var ephemeral = "revocation:" + jobId;
+                _revocationSources[ephemeral] = request.Signing.RevocationSource;
+                record.RevocationSourceName = ephemeral;
+            }
+
             await WriteJobAsync(record, cancellationToken).ConfigureAwait(false);
             await _parsePool.EnqueueAsync(jobId, cancellationToken).ConfigureAwait(false);
             return RadixResult<string>.Success(jobId);
@@ -161,6 +228,13 @@ public sealed class RadixProcessor : IAsyncDisposable
             if (record.State == JobState.Failed)
             {
                 return RadixResult<DocumentResult>.Failure(record.Error ?? new RadixError(RadixErrorCode.Internal, "The job failed."));
+            }
+
+            if (record.State == JobState.AwaitingSigner)
+            {
+                return RadixResult<DocumentResult>.Failure(
+                    RadixErrorCode.AwaitingSigner,
+                    "The job is waiting for its signer, timestamp client, or revocation source to be registered.");
             }
 
             if (record.SignedBlob is null)
@@ -250,7 +324,7 @@ public sealed class RadixProcessor : IAsyncDisposable
                 return RadixResult<bool>.Failure(RadixErrorCode.InvalidJobState, "Only completed or failed jobs can be acknowledged.");
             }
 
-            foreach (var blob in new[] { record.TemplateBlob, record.ValuesBlob, record.FilledBlob, record.PdfBlob, record.SignedBlob, record.DetachedBlob })
+            foreach (var blob in new[] { record.TemplateBlob, record.ValuesBlob, record.FilledBlob, record.MapBlob, record.PdfBlob, record.SignedBlob, record.DetachedBlob })
             {
                 if (!string.IsNullOrEmpty(blob))
                 {
@@ -415,8 +489,9 @@ public sealed class RadixProcessor : IAsyncDisposable
             _options.Limits.MaxIterations);
         var languages = new List<string> { record.DefaultLanguage };
         languages.AddRange(parsed.Schema.Placeholders.Select(field => field.Language).Where(language => language is not null)!);
-        var source = SourceInjector.InjectLanguages(filled, record.DefaultLanguage, languages!);
-        record.FilledBlob = await _store.PutBlobAsync(source, cancellationToken).ConfigureAwait(false);
+        var injected = SourceInjector.InjectLanguages(filled.Source, filled.LineMap, record.DefaultLanguage, languages!);
+        record.FilledBlob = await _store.PutBlobAsync(injected.Source, cancellationToken).ConfigureAwait(false);
+        record.MapBlob = await _store.PutBlobAsync(LineMapCodec.Encode(injected.LineMap), cancellationToken).ConfigureAwait(false);
         record.Languages = languages.Distinct(StringComparer.Ordinal).ToList();
         record.State = JobState.Filled;
         record.UpdatedAt = DateTimeOffset.UtcNow;
@@ -428,11 +503,13 @@ public sealed class RadixProcessor : IAsyncDisposable
     {
         var template = UnpackTemplate(_store.GetBlob(record.TemplateBlob));
         var source = _store.GetBlob(record.FilledBlob!);
-        var cacheKey = "cache/pdf/" + Convert.ToHexString(SHA256.HashData(source)) + "/" + record.Engine + "/" + record.UseLatexmk;
+        var cacheKey = CompilationCacheKey("cache/pdf/", source, template, record);
+        var auxKey = CompilationCacheKey("cache/aux/", SHA256.HashData(template.Source.Span), template, record);
         byte[] pdf;
         if (_store.TryGet(cacheKey, out var cachedId))
         {
             pdf = _store.GetBlob(Encoding.UTF8.GetString(cachedId));
+            Interlocked.Increment(ref _pdfCacheHits);
         }
         else
         {
@@ -445,9 +522,20 @@ public sealed class RadixProcessor : IAsyncDisposable
                 DefaultLanguage = record.DefaultLanguage,
                 RequireEmbeddedFonts = record.RequireEmbeddedFonts
             };
-            pdf = await _compiler.CompileAsync(source, template.Assets, record.Languages, compilation, cancellationToken).ConfigureAwait(false);
+            IReadOnlyDictionary<string, byte[]>? auxiliary = null;
+            if (_store.TryGet(auxKey, out var auxId))
+            {
+                auxiliary = AuxiliaryCodec.Decode(_store.GetBlob(Encoding.UTF8.GetString(auxId)));
+            }
+
+            var lineMap = record.MapBlob is null ? [] : LineMapCodec.Decode(_store.GetBlob(record.MapBlob));
+            var compiled = await _compiler.CompileAsync(source, template.Assets, record.Languages, compilation, lineMap, auxiliary, cancellationToken).ConfigureAwait(false);
+            pdf = compiled.Pdf;
+            await _store.EvictCacheAsync(pdf.Length, cancellationToken).ConfigureAwait(false);
             var blob = await _store.PutBlobAsync(pdf, cancellationToken).ConfigureAwait(false);
             await _store.PutAsync(cacheKey, Encoding.UTF8.GetBytes(blob), cancellationToken).ConfigureAwait(false);
+            var auxBlob = await _store.PutBlobAsync(AuxiliaryCodec.Encode(compiled.Auxiliary), cancellationToken).ConfigureAwait(false);
+            await _store.PutAsync(auxKey, Encoding.UTF8.GetBytes(auxBlob), cancellationToken).ConfigureAwait(false);
         }
 
         if (record.RequireEmbeddedFonts)
@@ -464,11 +552,12 @@ public sealed class RadixProcessor : IAsyncDisposable
 
     private async Task SignAsync(JobRecord record, CancellationToken cancellationToken)
     {
-        if (record.SignerName is null || !_signers.TryGetValue(record.SignerName, out var signer))
+        if (!SigningMaterialReady(record) || record.SignerName is null || !_signers.TryGetValue(record.SignerName, out var signer))
         {
             record.State = JobState.AwaitingSigner;
             record.UpdatedAt = DateTimeOffset.UtcNow;
             await WriteJobAsync(record, cancellationToken).ConfigureAwait(false);
+            CompleteWaiters(record);
             return;
         }
 
@@ -486,7 +575,9 @@ public sealed class RadixProcessor : IAsyncDisposable
             Detached = record.Detached,
             Reason = record.Reason,
             Location = record.Location,
-            Appearance = record.Appearance
+            Appearance = record.Appearance,
+            TimestampClient = record.TimestampClientName is not null && _timestampClients.TryGetValue(record.TimestampClientName, out var timestamp) ? timestamp : null,
+            RevocationSource = record.RevocationSourceName is not null && _revocationSources.TryGetValue(record.RevocationSourceName, out var revocation) ? revocation : null
         };
         var signed = DocumentSigner.Sign(pdf, options, signer);
         record.SignedBlob = await _store.PutBlobAsync(signed.Pdf, cancellationToken).ConfigureAwait(false);
@@ -509,7 +600,47 @@ public sealed class RadixProcessor : IAsyncDisposable
         }
 
         var hash = Convert.ToHexString(SHA256.HashData(template.Source.Span));
-        return _parsedCache.GetOrAdd(hash, _ => TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth));
+        return _parsedCache.GetOrAdd(hash, _ =>
+        {
+            var cacheKey = "cache/parse/" + hash;
+            if (_store.TryGet(cacheKey, out var stored))
+            {
+                try
+                {
+                    return TemplateCodec.Decode(stored);
+                }
+                catch (RadixFailureException)
+                {
+                    // A damaged cache entry is ignored and the template is parsed again.
+                }
+            }
+
+            var parsed = TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth);
+            _store.EvictCacheAsync(parsed.Source.Length, CancellationToken.None).GetAwaiter().GetResult();
+            _store.PutAsync(cacheKey, TemplateCodec.Encode(parsed), CancellationToken.None).GetAwaiter().GetResult();
+            return parsed;
+        });
+    }
+
+    private static string CompilationCacheKey(string prefix, byte[] source, RadixTemplate template, JobRecord record)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(source);
+        foreach (var asset in template.Assets.OrderBy(asset => asset.Key, StringComparer.Ordinal))
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(asset.Key));
+            hash.AppendData(asset.Value);
+        }
+
+        hash.AppendData(Encoding.UTF8.GetBytes(record.Engine.ToString()));
+        hash.AppendData(Encoding.UTF8.GetBytes(record.UseLatexmk ? "latexmk" : "direct"));
+        hash.AppendData(Encoding.UTF8.GetBytes(record.TexDirectory ?? string.Empty));
+        foreach (var language in record.Languages.OrderBy(language => language, StringComparer.Ordinal))
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(language));
+        }
+
+        return prefix + Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private void ValidateValues(IReadOnlyDictionary<string, RadixValue> values)
@@ -554,14 +685,14 @@ public sealed class RadixProcessor : IAsyncDisposable
     private async Task<JobRecord> WaitForTerminalAsync(string jobId, CancellationToken cancellationToken)
     {
         var record = ReadJob(jobId);
-        if (record.State is JobState.Completed or JobState.Failed)
+        if (record.State is JobState.Completed or JobState.Failed or JobState.AwaitingSigner)
         {
             return record;
         }
 
         var waiter = _waiters.GetOrAdd(jobId, _ => new TaskCompletionSource<JobRecord>(TaskCreationOptions.RunContinuationsAsynchronously));
         record = ReadJob(jobId);
-        if (record.State is JobState.Completed or JobState.Failed)
+        if (record.State is JobState.Completed or JobState.Failed or JobState.AwaitingSigner)
         {
             return record;
         }

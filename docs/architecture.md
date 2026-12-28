@@ -6,8 +6,8 @@ Radix is a stateful processor. A `RadixProcessor` owns durable storage and a fix
 
 1. A submitted job is written to ZoneTree before the caller receives its identifier.
 2. Parse workers extract the template schema.
-3. Fill workers validate values, escape them, and inject Babel language setup.
-4. Compile workers run XeLaTeX in a private temporary directory.
+3. Fill workers validate values, escape them, inject Babel language setup, and store a map from each generated line to the original template line.
+4. Compile workers run XeLaTeX in a private temporary directory. Compilation errors are mapped back to the template through that source map. Repeated fills reuse a cached PDF when the filled source, assets, engine, TeX directory, and languages are unchanged, and they restore auxiliary files from the previous compilation of the same template.
 5. Sign workers apply a PAdES signature and store the result.
 6. The signed PDF remains stored until the caller acknowledges the job.
 
@@ -17,7 +17,9 @@ Each stage uses an explicitly configured number of dedicated threads and a bound
 
 Job records, templates, values, filled source, PDFs, and cache entries are stored as encrypted, checksummed records. Large artifacts are split into chunks. The write-ahead log is synchronized before a submission is acknowledged.
 
-Private signing keys and signing callbacks are not stored. A recovered job whose signer is unavailable waits in `AwaitingSigner` until the caller registers that signer again.
+Private signing keys, signing callbacks, timestamp clients, and revocation sources are not stored. A recovered job whose signing material is unavailable waits in `AwaitingSigner` until the caller registers the named signer, timestamp client, and revocation source again. `WaitAsync` returns `AwaitingSigner` instead of waiting indefinitely.
+
+A detached signature covers the compiled PDF bytes that were signed. The embedded PAdES signature covers the signed document.
 
 ## Failure handling
 

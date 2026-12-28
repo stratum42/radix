@@ -30,8 +30,14 @@ public sealed class SigningOptions
     /// <summary>Timestamp authority used for B-T, B-LT, and B-LTA profiles.</summary>
     public ITimestampClient? TimestampClient { get; init; }
 
+    /// <summary>Named timestamp client registered with the processor.</summary>
+    public string? TimestampClientName { get; init; }
+
     /// <summary>Revocation source used for B-LT and B-LTA profiles.</summary>
     public IRevocationSource? RevocationSource { get; init; }
+
+    /// <summary>Named revocation source registered with the processor.</summary>
+    public string? RevocationSourceName { get; init; }
 
     /// <summary>Whether to return a detached signature in addition to the signed PDF.</summary>
     public bool Detached { get; init; }

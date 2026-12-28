@@ -11,7 +11,7 @@ type TemplateEngine =
     /// <summary>Returns the schema of a parsed template.</summary>
     static member Inspect(template: ParsedTemplate) = template.Schema
 
-    /// <summary>Expands a parsed template.</summary>
+    /// <summary>Expands a parsed template and records the template line of each generated line.</summary>
     static member Fill
         (
             template: ParsedTemplate,

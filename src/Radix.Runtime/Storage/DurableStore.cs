@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using ZoneTree;
 using ZoneTree.Options;
 using ZoneTree.Transactional;
@@ -188,6 +189,36 @@ internal sealed class DurableStore : IDisposable
 
             WriteUsage(transaction);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes cached records until the requested number of bytes can be stored.</summary>
+    internal async Task EvictCacheAsync(int requiredBytes, CancellationToken cancellationToken)
+    {
+        if (requiredBytes <= 0 || Interlocked.Read(ref _usedBytes) + requiredBytes <= _maxBytes)
+        {
+            return;
+        }
+
+        foreach (var key in ScanKeys("cache/"))
+        {
+            if (Interlocked.Read(ref _usedBytes) + requiredBytes <= _maxBytes)
+            {
+                return;
+            }
+
+            if (key.StartsWith("cache/pdf/", StringComparison.Ordinal) ||
+                key.StartsWith("cache/aux/", StringComparison.Ordinal) ||
+                key.StartsWith("cache/parse/", StringComparison.Ordinal))
+            {
+                if (TryGet(key, out var value) && value.Length > 0 && (key.StartsWith("cache/pdf/", StringComparison.Ordinal) || key.StartsWith("cache/aux/", StringComparison.Ordinal)))
+                {
+                    var blobId = Encoding.UTF8.GetString(value);
+                    await DeleteBlobAsync(blobId, cancellationToken).ConfigureAwait(false);
+                }
+
+                await DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     internal IReadOnlyList<string> ScanKeys(string prefix)
