@@ -56,6 +56,18 @@ public sealed partial class RadixProcessor
                 Error = ToError(exception),
                 UpdatedAt = DateTimeOffset.UtcNow
             };
+            try
+            {
+                if (_store.TryGet("job/" + jobId, out _))
+                {
+                    await WriteJobAsync(failed, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                // The waiter still receives the failure when the job record cannot be rewritten.
+            }
+
             CompleteWaiters(failed);
             return;
         }
@@ -94,7 +106,7 @@ public sealed partial class RadixProcessor
         }
     }
 
-    private async Task ParseAsync(JobRecord record, CancellationToken cancellationToken)
+    private async Task ParseJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
         var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
         var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
@@ -110,7 +122,7 @@ public sealed partial class RadixProcessor
         await _fillPool.EnqueueAsync(record.JobId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task FillAsync(JobRecord record, CancellationToken cancellationToken)
+    private async Task FillJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
         var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
         var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
@@ -136,7 +148,7 @@ public sealed partial class RadixProcessor
         await _compilePool.EnqueueAsync(record.JobId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task CompileAsync(JobRecord record, CancellationToken cancellationToken)
+    private async Task CompileJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
         var template = TemplateArchive.Unpack(_store.GetBlob(record.TemplateBlob));
         var source = _store.GetBlob(record.FilledBlob!);
@@ -154,7 +166,7 @@ public sealed partial class RadixProcessor
         await _signPool.EnqueueAsync(record.JobId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task SignAsync(JobRecord record, CancellationToken cancellationToken)
+    private async Task SignJobAsync(JobRecord record, CancellationToken cancellationToken)
     {
         if (!SigningMaterialReady(record) || record.SignerName is null || !_signers.TryGetValue(record.SignerName, out var signer))
         {
@@ -193,6 +205,7 @@ public sealed partial class RadixProcessor
         record.State = JobState.Completed;
         record.UpdatedAt = DateTimeOffset.UtcNow;
         await WriteJobAsync(record, cancellationToken).ConfigureAwait(false);
+        ReleaseEphemeralSigningMaterial(record);
         CompleteWaiters(record);
     }
 }

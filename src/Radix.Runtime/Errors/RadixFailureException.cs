@@ -1,18 +1,26 @@
 namespace Radix;
 
-/// <summary>Internal exception used to unwind an operation after a typed failure.</summary>
-internal sealed class RadixFailureException : Exception
+/// <summary>Thrown when a Radix operation fails with a typed error.</summary>
+public sealed class RadixFailureException : Exception
 {
-    internal RadixFailureException(RadixError error)
+    /// <summary>Creates an exception for the supplied error.</summary>
+    /// <param name="error">The typed failure.</param>
+    public RadixFailureException(RadixError error)
         : base(error.Message)
     {
         Error = error;
     }
 
-    internal RadixFailureException(RadixErrorCode code, string message, string? field = null, SourceLocation? location = null)
+    /// <summary>Creates an exception for the supplied error code and message.</summary>
+    /// <param name="code">The error category.</param>
+    /// <param name="message">A description of the failure.</param>
+    /// <param name="field">The related field name, when applicable.</param>
+    /// <param name="location">The related template location, when applicable.</param>
+    public RadixFailureException(RadixErrorCode code, string message, string? field = null, SourceLocation? location = null)
         : this(new RadixError(code, message, field, location))
     {
     }
 
-    internal RadixError Error { get; }
+    /// <summary>Gets the typed failure.</summary>
+    public RadixError Error { get; }
 }

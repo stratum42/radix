@@ -6,7 +6,7 @@ open Radix
 open Radix.Runtime.Text
 
 /// <summary>Escapes field values so they are inserted as literal LaTeX text.</summary>
-module Escape =
+module internal Escape =
     let private utf8 = UTF8Encoding(false, true)
 
     let private replacements =
@@ -27,6 +27,28 @@ module Escape =
         || (scalar >= 0x7F && scalar <= 0x9F)
         || scalar = 0xFFFE
         || scalar = 0xFFFF
+
+    let private rejectControl field =
+        raise (RadixFailureException(RadixError(RadixErrorCode.Injection, "A field value contains a control character that cannot be inserted.", Field = field)))
+
+    let private appendPlain (output: StringBuilder) (source: ReadOnlySpan<byte>) (field: string) =
+        let mutable index = 0
+        while index < source.Length do
+            let value = source[index]
+            if value < 0x80uy then
+                if isControl (int value) then
+                    rejectControl field
+                index <- index + 1
+            else
+                let status, rune, consumed = Rune.DecodeFromUtf8(source.Slice index)
+                if status <> Buffers.OperationStatus.Done then
+                    raise (RadixFailureException(RadixError(RadixErrorCode.InvalidValue, "A field value is not valid UTF-8.", Field = field)))
+                if isControl rune.Value then
+                    rejectControl field
+                index <- index + consumed
+
+        if source.Length > 0 then
+            output.Append(utf8.GetString source) |> ignore
 
     /// <summary>Escapes UTF-8 text and normalizes line breaks.</summary>
     let Text(source: ReadOnlySpan<byte>, field: string, maxBytes: int) =
@@ -49,30 +71,31 @@ module Escape =
             pendingBreaks <- 0
 
         while offset < source.Length do
-            let status, rune, consumed = Rune.DecodeFromUtf8(source.Slice offset)
-            if status <> Buffers.OperationStatus.Done then
-                raise (RadixFailureException(RadixError(RadixErrorCode.InvalidValue, "A field value is not valid UTF-8.", Field = field)))
+            let next = Utf8Scanner.IndexOfDelimiter(source.Slice offset)
+            let plainLength = if next < 0 then source.Length - offset else next
+            if plainLength > 0 then
+                flushBreaks ()
+                appendPlain output (source.Slice(offset, plainLength)) field
+                offset <- offset + plainLength
 
-            let scalar = rune.Value
-            if scalar = 0x0D then
-                pendingBreaks <- pendingBreaks + 1
-                if offset + consumed < source.Length && source[offset + consumed] = byte '\n' then
-                    offset <- offset + 1
-            elif scalar = 0x0A then
-                pendingBreaks <- pendingBreaks + 1
-            elif scalar = 0x09 then
-                flushBreaks ()
-                output.Append(' ') |> ignore
-            elif isControl scalar then
-                raise (RadixFailureException(RadixError(RadixErrorCode.Injection, "A field value contains a control character that cannot be inserted.", Field = field)))
-            elif scalar < 0x80 && replacements.ContainsKey(byte scalar) then
-                flushBreaks ()
-                output.Append(replacements[byte scalar]) |> ignore
-            else
-                flushBreaks ()
-                output.Append(rune.ToString()) |> ignore
+            if next >= 0 then
+                let value = source[offset]
+                if value = byte '\r' then
+                    pendingBreaks <- pendingBreaks + 1
+                    if offset + 1 < source.Length && source[offset + 1] = byte '\n' then
+                        offset <- offset + 1
+                elif value = byte '\n' then
+                    pendingBreaks <- pendingBreaks + 1
+                elif value = byte '\t' then
+                    flushBreaks ()
+                    output.Append(' ') |> ignore
+                elif replacements.ContainsKey value then
+                    flushBreaks ()
+                    output.Append(replacements[value]) |> ignore
+                else
+                    rejectControl field
 
-            offset <- offset + consumed
+                offset <- offset + 1
 
         flushBreaks ()
         output.ToString()

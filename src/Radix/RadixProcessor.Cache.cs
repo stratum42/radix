@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Radix.Compilation;
 using Radix.Jobs;
+using Radix.Runtime.Storage;
 using Radix.Templates;
 
 namespace Radix;
@@ -23,7 +24,7 @@ public sealed partial class RadixProcessor
             TexDirectory = record.TexDirectory ?? _options.Compilation.TexDirectory,
             Engine = record.Engine,
             UseLatexmk = record.UseLatexmk,
-            Timeout = _options.Compilation.Timeout,
+            Timeout = record.Timeout > TimeSpan.Zero ? record.Timeout : _options.Compilation.Timeout,
             DefaultLanguage = record.DefaultLanguage,
             RequireEmbeddedFonts = record.RequireEmbeddedFonts
         };
@@ -35,10 +36,12 @@ public sealed partial class RadixProcessor
 
         var lineMap = record.MapBlob is null ? [] : LineMapCodec.Decode(_store.GetBlob(record.MapBlob));
         var compiled = await _compiler.CompileAsync(source, template.Assets, record.Languages, compilation, lineMap, auxiliary, cancellationToken).ConfigureAwait(false);
-        await _store.EvictCacheAsync(compiled.Pdf.Length, cancellationToken).ConfigureAwait(false);
+        await _store.EvictCacheAsync(DurableStore.EstimateBlobBytes(compiled.Pdf.Length), cancellationToken).ConfigureAwait(false);
         var blob = await _store.PutBlobAsync(compiled.Pdf, cancellationToken).ConfigureAwait(false);
         await _store.PutAsync(cacheKey, Encoding.UTF8.GetBytes(blob), cancellationToken).ConfigureAwait(false);
-        var auxBlob = await _store.PutBlobAsync(AuxiliaryCodec.Encode(compiled.Auxiliary), cancellationToken).ConfigureAwait(false);
+        var encodedAuxiliary = AuxiliaryCodec.Encode(compiled.Auxiliary);
+        await _store.EvictCacheAsync(DurableStore.EstimateBlobBytes(encodedAuxiliary.Length), cancellationToken).ConfigureAwait(false);
+        var auxBlob = await _store.PutBlobAsync(encodedAuxiliary, cancellationToken).ConfigureAwait(false);
         await _store.PutAsync(auxKey, Encoding.UTF8.GetBytes(auxBlob), cancellationToken).ConfigureAwait(false);
         return compiled.Pdf;
     }
@@ -75,8 +78,9 @@ public sealed partial class RadixProcessor
         }
 
         var parsed = TemplateEngine.Parse(template.Source.ToArray(), _options.Limits.MaxNestingDepth);
-        await _store.EvictCacheAsync(parsed.Source.Length, cancellationToken).ConfigureAwait(false);
-        await _store.PutAsync(cacheKey, TemplateCodec.Encode(parsed), cancellationToken).ConfigureAwait(false);
+        var encoded = TemplateCodec.Encode(parsed);
+        await _store.EvictCacheAsync(DurableStore.EstimateRecordBytes(encoded.Length), cancellationToken).ConfigureAwait(false);
+        await _store.PutAsync(cacheKey, encoded, cancellationToken).ConfigureAwait(false);
         return _parsedCache.GetOrAdd(hash, parsed);
     }
 

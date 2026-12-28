@@ -210,9 +210,8 @@ module internal Parser =
         let closing = "\\end{" + environment + "}"
         let closeAt = text.IndexOf(closing, int stream.Index, StringComparison.Ordinal)
         if closeAt < 0 then
-            let consumed = text.Substring(start)
-            stream.Seek(int64 text.Length)
-            consumed
+            fail (locate text start) $"The {environment} environment is not closed."
+            ""
         else
             let finish = closeAt + closing.Length
             stream.Seek(int64 finish)
@@ -452,9 +451,14 @@ module internal Parser =
 
     let private describeFailure (message: string) =
         [ "A Radix command requires a braced argument."
-          "A Radix argument is not closed." ]
+          "A Radix argument is not closed."
+          "The template could not be parsed." ]
         |> List.tryFind (fun known -> message.Contains(known, StringComparison.Ordinal))
-        |> Option.defaultValue "The template could not be parsed."
+        |> Option.defaultWith (fun () ->
+            if message.Contains("radix", StringComparison.OrdinalIgnoreCase) then
+                message.Split('\n').[0].Trim()
+            else
+                "The template could not be parsed.")
 
     let private emptyState text maxDepth =
         { Text = text

@@ -10,7 +10,7 @@ type TemplateNode =
     | Repeat of collection: string * alias: string * body: TemplateNode list * location: SourceLocation
     | Conditional of name: string * expected: string option * whenTrue: TemplateNode list * whenFalse: TemplateNode list * location: SourceLocation
 
-/// <summary>A parsed and validated template.</summary>
+/// <summary>A parsed template and its extracted schema.</summary>
 type ParsedTemplate =
     { Nodes: TemplateNode list
       Schema: TemplateSchema

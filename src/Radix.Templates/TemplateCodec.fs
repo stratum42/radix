@@ -6,7 +6,7 @@ open System.Text
 open Radix
 
 /// <summary>Serializes a parsed template for durable reuse.</summary>
-module TemplateCodec =
+module internal TemplateCodec =
     let private utf8 = UTF8Encoding(false, true)
 
     let private writeString (writer: BinaryWriter) (value: string) =

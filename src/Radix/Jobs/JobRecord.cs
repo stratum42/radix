@@ -51,6 +51,8 @@ internal sealed class JobRecord
 
     public string? TexDirectory { get; set; }
 
+    public TimeSpan Timeout { get; set; } = TimeSpan.FromMinutes(2);
+
     public List<string> Languages { get; set; } = [];
 
     public int Attempts { get; set; }
@@ -62,5 +64,5 @@ internal sealed class JobRecord
     public DateTimeOffset UpdatedAt { get; set; }
 
     [JsonIgnore]
-    public bool IsTerminal => State is JobState.Completed or JobState.Failed or JobState.Acknowledged;
+    public bool IsTerminal => State is JobState.Completed or JobState.Failed;
 }

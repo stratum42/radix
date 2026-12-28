@@ -140,6 +140,14 @@ public sealed class TemplateTests
     }
 
     [Fact]
+    public void UnclosedVerbatimFails()
+    {
+        var error = Assert.Throws<RadixFailureException>(() => TemplateEngine.Parse(Encoding.UTF8.GetBytes("\\begin{verbatim}\ntext"), 8));
+        Assert.Equal(RadixErrorCode.TemplateParse, error.Error.Code);
+        Assert.Contains("not closed", error.Error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DocumentBeginIgnoresCommentsAndVerbatim()
     {
         var source = Encoding.UTF8.GetBytes("""

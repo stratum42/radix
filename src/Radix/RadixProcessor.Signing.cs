@@ -105,6 +105,24 @@ public sealed partial class RadixProcessor
         return true;
     }
 
+    private void ReleaseEphemeralSigningMaterial(JobRecord record)
+    {
+        if (record.SignerName == "job:" + record.JobId)
+        {
+            _signers.TryRemove(record.SignerName, out _);
+        }
+
+        if (record.TimestampClientName == "timestamp:" + record.JobId)
+        {
+            _timestampClients.TryRemove(record.TimestampClientName, out _);
+        }
+
+        if (record.RevocationSourceName == "revocation:" + record.JobId)
+        {
+            _revocationSources.TryRemove(record.RevocationSourceName, out _);
+        }
+    }
+
     private IRadixSigner? ResolveSigner(SigningOptions options, bool required)
     {
         if (options.SignerName is not null)

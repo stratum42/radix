@@ -15,7 +15,7 @@ public sealed record ParallelismOptions
     /// <summary>Number of signing workers.</summary>
     public int SignWorkers { get; init; } = 2;
 
-    /// <summary>Capacity of each bounded stage queue.</summary>
+    /// <summary>Capacity of each bounded stage queue, and the maximum number of in-flight documents in <c>ProduceBatchAsync</c>.</summary>
     public int QueueCapacity { get; init; } = 32;
 
     /// <summary>Maximum number of simultaneous TeX compilations.</summary>

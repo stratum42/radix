@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Text;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
@@ -63,26 +62,6 @@ internal static class Utf8Scanner
         return -1;
     }
 
-    /// <summary>Counts Unicode scalar values in valid UTF-8.</summary>
-    internal static int CountRunes(ReadOnlySpan<byte> source)
-    {
-        var count = 0;
-        var offset = 0;
-        while (offset < source.Length)
-        {
-            var status = Rune.DecodeFromUtf8(source[offset..], out _, out var consumed);
-            if (status != OperationStatus.Done)
-            {
-                throw new RadixFailureException(RadixErrorCode.TemplateInput, "The input is not valid UTF-8.");
-            }
-
-            offset += consumed;
-            count++;
-        }
-
-        return count;
-    }
-
     private static int IndexOfNonAscii(ReadOnlySpan<byte> source)
     {
         if (Vector512.IsHardwareAccelerated && source.Length >= Vector512<byte>.Count)
@@ -110,9 +89,6 @@ internal static class Utf8Scanner
 
         return -1;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsDelimiter(byte value) => Delimiters.Contains(value);
 
     private static int IndexOfDelimiterVector512(ReadOnlySpan<byte> source)
     {

@@ -5,8 +5,6 @@ namespace Radix.Jobs;
 /// <summary>Serializes field values for durable storage.</summary>
 internal static class ValueCodec
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = false };
-
     internal static byte[] Encode(IReadOnlyDictionary<string, RadixValue> values)
     {
         using var stream = new MemoryStream();

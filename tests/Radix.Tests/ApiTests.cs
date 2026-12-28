@@ -49,7 +49,9 @@ public sealed class ApiTests
                 """);
             var filled = await processor.FillAsync(template, new Dictionary<string, RadixValue>());
             Assert.True(filled.IsSuccess, filled.Error?.Message);
-            Assert.DoesNotContain("\\radix", Encoding.UTF8.GetString(filled.Value));
+            var source = Encoding.UTF8.GetString(filled.Value);
+            Assert.DoesNotContain("\\radix", source);
+            Assert.Contains("\\babelprovide", source);
         }
         finally
         {
@@ -105,9 +107,58 @@ public sealed class ApiTests
     }
 
     [Fact]
+    public async Task FillRejectsOversizedValues()
+    {
+        var directory = TestSupport.NewDirectory("radix-api-");
+        try
+        {
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration
+            {
+                DataDirectory = directory,
+                Limits = new RadixLimits { MaxValuesBytes = 16, MaxFieldBytes = 16 }
+            });
+            var filled = await processor.FillAsync(
+                TestSupport.Template(),
+                new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("This value is too large for the configured limit.") });
+            Assert.False(filled.IsSuccess);
+            Assert.Equal(RadixErrorCode.ResourceLimit, filled.Error.Code);
+        }
+        finally
+        {
+            TestSupport.Delete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task NamedSignerDoesNotFallBackToCertificate()
+    {
+        var directory = TestSupport.NewDirectory("radix-api-");
+        try
+        {
+            await using var processor = await RadixProcessor.OpenAsync(new RadixConfiguration { DataDirectory = directory });
+            using var certificate = TestSupport.CreateCertificate();
+            var submitted = await processor.SubmitAsync(new DocumentRequest
+            {
+                Template = TestSupport.Template(),
+                Values = new Dictionary<string, RadixValue> { ["title"] = RadixValue.FromText("Named") },
+                Signing = new SigningOptions { SignerName = "missing", Certificate = certificate }
+            });
+            Assert.True(submitted.IsSuccess, submitted.Error?.Message);
+            var waiting = await processor.WaitAsync(submitted.Value);
+            Assert.False(waiting.IsSuccess);
+            Assert.Equal(RadixErrorCode.AwaitingSigner, waiting.Error.Code);
+        }
+        finally
+        {
+            TestSupport.Delete(directory);
+        }
+    }
+
+    [Fact]
     public void InvalidUtf8TemplateIsRejected()
     {
-        var error = Assert.Throws<ArgumentException>(() => RadixTemplate.FromUtf8([0xC3, 0x28]));
+        var error = Assert.Throws<RadixFailureException>(() => RadixTemplate.FromUtf8([0xC3, 0x28]));
+        Assert.Equal(RadixErrorCode.TemplateInput, error.Error.Code);
         Assert.Contains("UTF-8", error.Message, StringComparison.Ordinal);
     }
 

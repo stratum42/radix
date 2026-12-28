@@ -6,7 +6,7 @@ namespace Radix;
 /// <summary>Configures PDF signing for one request.</summary>
 public sealed class SigningOptions
 {
-    /// <summary>Named signer registered with the processor.</summary>
+    /// <summary>Named signer registered with the processor. When set, the inline certificate, PKCS#12 payload, and signer callback are ignored.</summary>
     public string? SignerName { get; init; }
 
     /// <summary>Certificate with a private key.</summary>

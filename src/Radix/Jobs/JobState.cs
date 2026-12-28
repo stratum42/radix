@@ -15,15 +15,12 @@ public enum JobState
     /// <summary>The document has been compiled.</summary>
     Compiled,
 
-    /// <summary>The document is waiting for its signer to be registered.</summary>
+    /// <summary>The document is waiting for a signer, timestamp client, or revocation source.</summary>
     AwaitingSigner,
 
     /// <summary>The signed PDF is available.</summary>
     Completed,
 
     /// <summary>The job failed.</summary>
-    Failed,
-
-    /// <summary>The caller acknowledged the result.</summary>
-    Acknowledged
+    Failed
 }

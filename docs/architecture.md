@@ -4,10 +4,10 @@ Radix is a stateful processor. A `RadixProcessor` is opened with one `RadixConfi
 
 ## Pipeline
 
-1. A submitted job is written to ZoneTree before the caller receives its identifier.
+1. A submitted job stores the template and values, then writes the job record to ZoneTree before the caller receives its identifier.
 2. Parse workers extract the template schema.
-3. Fill workers validate values, escape them, inject Babel language setup, and store a map from each generated line to the original template line and column.
-4. Compile workers run XeLaTeX in a private temporary directory. Compilation errors are mapped back to the template through that source map. Repeated fills reuse a cached PDF when the filled source, assets, engine, TeX directory, and languages are unchanged, and they restore auxiliary files from the previous compilation of the same template.
+3. Fill workers validate values, escape them, inject Babel language setup, and store a map from each generated line to the original template line and column. `FillAsync` uses this same fill path.
+4. Compile workers run XeLaTeX or LuaLaTeX in a private temporary directory. Compilation errors are mapped back to the template through that source map. Repeated fills reuse a cached PDF when the filled source, assets, engine, TeX directory, and languages are unchanged, and they restore auxiliary files from the previous compilation of the same template.
 5. Sign workers apply a PAdES signature and store the result.
 6. The signed PDF remains stored until the caller acknowledges the job.
 

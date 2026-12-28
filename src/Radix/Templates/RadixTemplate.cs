@@ -55,7 +55,7 @@ public sealed class RadixTemplate
     {
         if (Utf8Scanner.IndexOfInvalidUtf8(source) >= 0)
         {
-            throw new ArgumentException("The template is not valid UTF-8.", nameof(source));
+            throw new RadixFailureException(RadixErrorCode.TemplateInput, "The template is not valid UTF-8.");
         }
 
         return new RadixTemplate(source.ToArray(), new Dictionary<string, byte[]>(StringComparer.Ordinal), "main.tex");

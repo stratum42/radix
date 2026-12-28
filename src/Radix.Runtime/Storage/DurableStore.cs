@@ -10,7 +10,8 @@ namespace Radix.Runtime.Storage;
 /// <summary>Durable, encrypted storage for jobs, artifacts, caches, and results.</summary>
 internal sealed class DurableStore : IDisposable
 {
-    internal const int ChunkSize = 256 * 1024;
+    private const int ChunkSize = 256 * 1024;
+    private const int RecordOverhead = 29;
     private const string UsageKey = "meta/usage";
     private readonly ITransactionalZoneTree<string, byte[]> _tree;
     private readonly IMaintainer _maintainer;
@@ -191,6 +192,23 @@ internal sealed class DurableStore : IDisposable
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Estimates the encrypted size of one stored record.</summary>
+    internal static int EstimateRecordBytes(int plaintextLength) => plaintextLength + RecordOverhead;
+
+    /// <summary>Estimates the encrypted size of a chunked blob.</summary>
+    internal static int EstimateBlobBytes(int plaintextLength)
+    {
+        var chunkCount = plaintextLength == 0 ? 0 : (plaintextLength + ChunkSize - 1) / ChunkSize;
+        var total = EstimateRecordBytes(44);
+        for (var index = 0; index < chunkCount; index++)
+        {
+            var start = index * ChunkSize;
+            total += EstimateRecordBytes(Math.Min(ChunkSize, plaintextLength - start));
+        }
+
+        return total;
+    }
+
     /// <summary>Deletes cached records until the requested number of bytes can be stored.</summary>
     internal async Task EvictCacheAsync(int requiredBytes, CancellationToken cancellationToken)
     {
@@ -237,9 +255,6 @@ internal sealed class DurableStore : IDisposable
 
         return keys;
     }
-
-    internal async Task FlushAsync(CancellationToken cancellationToken) =>
-        await _tree.SyncWalAsync(cancellationToken).ConfigureAwait(false);
 
     public void Dispose()
     {

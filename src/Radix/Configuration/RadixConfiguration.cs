@@ -6,7 +6,7 @@ public sealed class RadixConfiguration
     /// <summary>Directory used for durable storage.</summary>
     public string DataDirectory { get; init; } = Path.Combine(Environment.CurrentDirectory, ".radix");
 
-    /// <summary>Optional 32-byte storage encryption key.</summary>
+    /// <summary>Optional 32-byte storage encryption key. When omitted, Radix creates <c>storage.key</c> in the data directory. A supplied key is not written to disk.</summary>
     public ReadOnlyMemory<byte>? StorageKey { get; init; }
 
     /// <summary>Resource limits.</summary>

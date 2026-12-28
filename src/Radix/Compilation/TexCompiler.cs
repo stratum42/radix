@@ -6,15 +6,13 @@ namespace Radix.Compilation;
 /// <summary>Compiles filled LaTeX in an isolated temporary directory.</summary>
 internal sealed class TexCompiler
 {
-    private readonly CompilationOptions _options;
     private readonly string _workRoot;
     private readonly int _maxPdfBytes;
     private readonly int _maxLogBytes;
     private readonly SemaphoreSlim _compilationSlots;
 
-    internal TexCompiler(CompilationOptions options, string workRoot, int maxPdfBytes, int maxLogBytes, int maxConcurrentCompilations)
+    internal TexCompiler(string workRoot, int maxPdfBytes, int maxLogBytes, int maxConcurrentCompilations)
     {
-        _options = options;
         _workRoot = workRoot;
         _maxPdfBytes = maxPdfBytes;
         _maxLogBytes = maxLogBytes;

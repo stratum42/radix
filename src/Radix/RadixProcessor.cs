@@ -33,15 +33,14 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         _options = options;
         _store = store;
         _compiler = new TexCompiler(
-            options.Compilation,
             Path.Combine(options.DataDirectory, "compile"),
             options.Limits.MaxPdfBytes,
             options.Limits.MaxLogBytes,
             options.Parallelism.MaxConcurrentCompilations);
-        _parsePool = new StagePool<string>("radix-parse", options.Parallelism.ParseWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Accepted, ParseAsync, token));
-        _fillPool = new StagePool<string>("radix-fill", options.Parallelism.FillWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Parsed, FillAsync, token));
-        _compilePool = new StagePool<string>("radix-compile", options.Parallelism.CompileWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Filled, CompileAsync, token));
-        _signPool = new StagePool<string>("radix-sign", options.Parallelism.SignWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Compiled, SignAsync, token));
+        _parsePool = new StagePool<string>("radix-parse", options.Parallelism.ParseWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Accepted, ParseJobAsync, token));
+        _fillPool = new StagePool<string>("radix-fill", options.Parallelism.FillWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Parsed, FillJobAsync, token));
+        _compilePool = new StagePool<string>("radix-compile", options.Parallelism.CompileWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Filled, CompileJobAsync, token));
+        _signPool = new StagePool<string>("radix-sign", options.Parallelism.SignWorkers, options.Parallelism.QueueCapacity, (jobId, token) => RunStageAsync(jobId, JobState.Compiled, SignJobAsync, token));
     }
 
     /// <summary>Opens a processor and recovers unfinished jobs.</summary>
@@ -70,7 +69,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         });
     }
 
-    /// <summary>Fills a template and returns the expanded LaTeX source.</summary>
+    /// <summary>Fills a template, injects language setup, and returns the compilation source.</summary>
     /// <param name="template">The template to fill.</param>
     /// <param name="values">The field values to insert.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
@@ -79,6 +78,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         return ExecuteAsync(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            ValidateValues(values);
             var parsed = await ParseTemplateAsync(template, cancellationToken).ConfigureAwait(false);
             var filled = TemplateEngine.Fill(
                 parsed,
@@ -87,7 +87,9 @@ public sealed partial class RadixProcessor : IAsyncDisposable
                 _options.Limits.MaxExpandedBytes,
                 _options.Limits.MaxFieldBytes,
                 _options.Limits.MaxIterations);
-            return filled.Source;
+            var languages = new List<string> { _options.Compilation.DefaultLanguage };
+            languages.AddRange(parsed.Schema.Placeholders.Select(field => field.Language).Where(language => language is not null)!);
+            return SourceInjector.InjectLanguages(filled.Source, filled.LineMap, _options.Compilation.DefaultLanguage, languages!).Source;
         });
     }
 
@@ -97,6 +99,8 @@ public sealed partial class RadixProcessor : IAsyncDisposable
     /// <returns>The job identifier, returned only after the job has been stored.</returns>
     public async Task<RadixResult<string>> SubmitAsync(DocumentRequest request, CancellationToken cancellationToken = default)
     {
+        string? templateBlob = null;
+        string? valuesBlob = null;
         try
         {
             ArgumentNullException.ThrowIfNull(request);
@@ -105,12 +109,14 @@ public sealed partial class RadixProcessor : IAsyncDisposable
             var compilation = request.Compilation ?? _options.Compilation;
             compilation.Validate();
             var signer = ResolveSigner(request.Signing, required: false);
+            templateBlob = await _store.PutBlobAsync(TemplateArchive.Pack(request.Template), cancellationToken).ConfigureAwait(false);
+            valuesBlob = await _store.PutBlobAsync(ValueCodec.Encode(request.Values), cancellationToken).ConfigureAwait(false);
             var record = new JobRecord
             {
                 JobId = jobId,
                 State = JobState.Accepted,
-                TemplateBlob = await _store.PutBlobAsync(TemplateArchive.Pack(request.Template), cancellationToken).ConfigureAwait(false),
-                ValuesBlob = await _store.PutBlobAsync(ValueCodec.Encode(request.Values), cancellationToken).ConfigureAwait(false),
+                TemplateBlob = templateBlob,
+                ValuesBlob = valuesBlob,
                 SignerName = request.Signing.SignerName,
                 TimestampClientName = request.Signing.TimestampClientName,
                 RevocationSourceName = request.Signing.RevocationSourceName,
@@ -125,6 +131,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
                 UseLatexmk = compilation.UseLatexmk,
                 RequireEmbeddedFonts = compilation.RequireEmbeddedFonts,
                 TexDirectory = compilation.TexDirectory,
+                Timeout = compilation.Timeout,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow
             };
@@ -138,6 +145,8 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            await DeleteBlobIfPresentAsync(templateBlob).ConfigureAwait(false);
+            await DeleteBlobIfPresentAsync(valuesBlob).ConfigureAwait(false);
             return RadixResult<string>.Failure(ToError(exception));
         }
     }
@@ -265,6 +274,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
             }
 
             await _store.DeleteAsync("job/" + jobId, cancellationToken).ConfigureAwait(false);
+            ReleaseEphemeralSigningMaterial(record);
             return RadixResult<bool>.Success(true);
         }
         catch (Exception exception)
@@ -286,7 +296,7 @@ public sealed partial class RadixProcessor : IAsyncDisposable
                 CheckCertificateChain = _options.Verification.CheckCertificateChain,
                 UseSystemTrustStore = _options.Verification.UseSystemTrustStore,
                 TrustedRoots = _options.Verification.TrustedRoots,
-                DetachedSignature = detachedSignature ?? _options.Verification.DetachedSignature
+                DetachedSignature = detachedSignature
             };
             return RadixResult<VerificationResult>.Success(DocumentSigner.Verify(pdf, options));
         }
@@ -319,6 +329,19 @@ public sealed partial class RadixProcessor : IAsyncDisposable
         if (values.Count > _options.Limits.MaxFields)
         {
             throw new RadixFailureException(RadixErrorCode.ResourceLimit, "The request contains too many fields.");
+        }
+
+        if (ValueCodec.Encode(values).Length > _options.Limits.MaxValuesBytes)
+        {
+            throw new RadixFailureException(RadixErrorCode.ResourceLimit, "The field values exceed the maximum size.");
+        }
+    }
+
+    private async Task DeleteBlobIfPresentAsync(string? blobId)
+    {
+        if (!string.IsNullOrEmpty(blobId))
+        {
+            await _store.DeleteBlobAsync(blobId, CancellationToken.None).ConfigureAwait(false);
         }
     }
 

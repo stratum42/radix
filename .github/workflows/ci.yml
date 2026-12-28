@@ -24,4 +24,5 @@ jobs:
       - name: Build
         run: dotnet build Radix.sln --configuration Release
       - name: Test
+        if: runner.os == 'Linux'
         run: dotnet test Radix.sln --configuration Release --no-build

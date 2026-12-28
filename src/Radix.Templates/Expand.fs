@@ -7,7 +7,7 @@ open System.Text
 open Radix
 
 /// <summary>Expands a parsed template with supplied field values.</summary>
-module Expand =
+module internal Expand =
     let private utf8 = UTF8Encoding(false, true)
 
     type private Scope =

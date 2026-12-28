@@ -5,7 +5,7 @@ open System.Collections.Generic
 open System.Globalization
 
 /// <summary>Describes one supported document language.</summary>
-type LanguageInfo =
+type internal LanguageInfo =
     { Tag: string
       BabelName: string
       CultureName: string
@@ -13,7 +13,7 @@ type LanguageInfo =
       Script: string }
 
 /// <summary>Language metadata for English and the official languages of the European Union.</summary>
-module Languages =
+module internal Languages =
     let private languages =
         [| { Tag = "en"; BabelName = "english"; CultureName = "en-GB"; PatternFile = "hyph-en-gb.tex"; Script = "Latn" }
            { Tag = "bg"; BabelName = "bulgarian"; CultureName = "bg-BG"; PatternFile = "hyph-bg.tex"; Script = "Cyrl" }

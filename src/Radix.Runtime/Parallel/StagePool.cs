@@ -45,9 +45,6 @@ internal sealed class StagePool<T> : IAsyncDisposable
     internal ValueTask EnqueueAsync(T item, CancellationToken cancellationToken) =>
         _channel.Writer.WriteAsync(item, cancellationToken);
 
-    /// <summary>Attempts to enqueue an item without waiting.</summary>
-    internal bool TryEnqueue(T item) => _channel.Writer.TryWrite(item);
-
     private void Run()
     {
         var reader = _channel.Reader;
